@@ -112,6 +112,16 @@ describe('metricsAdapter', () => {
     expect(frame.isTalking).toBe(true);
     expect(frame.earScore).toBeCloseTo(0.3, 3);
   });
+
+  it('distinguishes omitted measurements from explicitly invalid replacements', () => {
+    const state = createAdapterState();
+    adaptDecodedMetrics(state, { cardio: { pulseRate: [{ value: 70 }] }, breathing: { rate: [{ value: 12 }] } }, 0);
+    expect(adaptDecodedMetrics(state, {}, 1)).toMatchObject({ pulseBpm: 70, breathBpm: 12 });
+    expect(adaptDecodedMetrics(state, {
+      cardio: { pulseRate: [{ value: NaN }] },
+      breathing: { rate: [{ value: 400 }] },
+    }, 2)).toMatchObject({ pulseBpm: null, breathBpm: null });
+  });
 });
 
 describe('SensorBridge', () => {

@@ -159,9 +159,7 @@ export function adaptDecodedMetrics(
   if (pulseList && pulseList.length > 0) {
     const latest = pulseList[pulseList.length - 1];
     const cleanVal = sanitizeFiniteNumber(latest?.value, PULSE_BPM_RANGE.min, PULSE_BPM_RANGE.max);
-    if (cleanVal !== null) {
-      state.lastPulseBpm = cleanVal;
-    }
+    state.lastPulseBpm = cleanVal;
     state.lastPulseConf = clampConfidence(latest?.confidence);
     state.lastPulseStable = Boolean(latest?.stable);
   }
@@ -172,9 +170,7 @@ export function adaptDecodedMetrics(
   if (breathList && breathList.length > 0) {
     const latest = breathList[breathList.length - 1];
     const cleanVal = sanitizeFiniteNumber(latest?.value, BREATH_BPM_RANGE.min, BREATH_BPM_RANGE.max);
-    if (cleanVal !== null) {
-      state.lastBreathBpm = cleanVal;
-    }
+    state.lastBreathBpm = cleanVal;
     state.lastBreathConf = clampConfidence(latest?.confidence);
     state.lastBreathStable = Boolean(latest?.stable);
   }

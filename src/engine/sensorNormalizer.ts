@@ -14,7 +14,7 @@ const WARMUP_MS = 30_000;
 const RESTING_PULSE_RANGE = { min: 40, max: 110 } as const;
 const MIN_BREATH_CONFIDENCE = 45;
 
-interface NormalizedSample {
+export interface NormalizedSample {
   monoMs: number;
   sensorMode: SensorMode;
   restingBpm: number | null;

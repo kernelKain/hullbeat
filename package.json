@@ -13,7 +13,7 @@
     "start": "node scripts/start.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.main.json",
     "test": "vitest run",
-    "test:eval": "vitest run src/eval --passWithNoTests",
+    "test:eval": "vitest run src/eval",
     "check:compliance": "node scripts/compliance-check.mjs"
   },
   "dependencies": {

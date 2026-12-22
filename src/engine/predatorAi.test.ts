@@ -1,0 +1,81 @@
+import { describe, expect, it } from 'vitest';
+import { centerY, spawnPredator, stepPredator } from './predatorAi';
+
+describe('predator AI', () => {
+  const player = { x: 560, y: 60 };
+  const step = { dtMs: 50, elapsedMs: 50, sector: 1, player, ringR: 65, echo: null } as const;
+
+  it('spawns per sector and patrols around home without changing its interest target', () => {
+    expect(spawnPredator(2)).toMatchObject({ x: 1500, y: 60, state: 'PATROL', target: null });
+    expect(centerY(250)).toBeCloseTo(90);
+    const home = Object.freeze(spawnPredator(1));
+    const moved = stepPredator(home, { ...step, ringR: 30, elapsedMs: 3500 });
+    expect(moved).toMatchObject({ state: 'PATROL', target: null });
+    expect(moved.x).toBeGreaterThan(home.x);
+    expect(moved.y).toBeLessThan(home.y);
+    expect(Math.hypot(moved.x - home.x, moved.y - home.y)).toBeCloseTo(1.3);
+    expect(home.x).toBe(500);
+  });
+
+  it('investigates, hunts after 1.5 seconds loud, retreats after 3 seconds quiet, then patrols', () => {
+    let predator = spawnPredator(1);
+    let elapsedMs = 0;
+    function advance(steps: number, ringR: number) {
+      for (let i = 0; i < steps; i += 1) {
+        elapsedMs += 50;
+        predator = stepPredator(predator, { ...step, elapsedMs, ringR });
+      }
+      return predator;
+    }
+
+    expect(advance(1, 65)).toMatchObject({ state: 'INVESTIGATE_ECHO', target: player });
+    expect(advance(28, 65).state).toBe('INVESTIGATE_ECHO');
+    expect(advance(1, 65).state).toBe('HUNT');
+    expect(advance(59, 30).state).toBe('HUNT');
+    expect(advance(1, 30).state).toBe('RETREAT');
+    expect(advance(40, 30)).toMatchObject({ state: 'PATROL', target: null, quietMs: 0 });
+  });
+
+  it('holds the first investigation point and resets pursuit timers through interruptions', () => {
+    let predator = stepPredator(spawnPredator(1), { ...step, dtMs: 1450 });
+    const movedPlayer = { x: 565, y: 65 };
+    expect(predator).toMatchObject({ state: 'INVESTIGATE_ECHO', target: player, loudMs: 1450 });
+    predator = stepPredator(predator, { ...step, player: movedPlayer, ringR: 30 });
+    expect(predator).toMatchObject({ target: player, loudMs: 0, quietMs: 50 });
+    predator = stepPredator(predator, { ...step, player: movedPlayer, dtMs: 1450 });
+    expect(predator).toMatchObject({ state: 'INVESTIGATE_ECHO', target: player, quietMs: 0 });
+    expect(stepPredator(predator, { ...step, player: movedPlayer })).toMatchObject({
+      state: 'HUNT', target: movedPlayer,
+    });
+  });
+
+  it('ignores echoes outside hearing range', () => {
+    const home = spawnPredator(1);
+    expect(stepPredator(home, { ...step, ringR: 30, echo: { x: 781, y: 60 } })).toMatchObject({
+      state: 'PATROL', target: null,
+    });
+    expect(stepPredator(home, { ...step, ringR: 30, echo: { x: 780, y: 60 } })).toMatchObject({
+      state: 'INVESTIGATE_ECHO', target: { x: 780, y: 60 },
+    });
+  });
+
+  it('lets a fresh audible echo override a hunt and clears pursuit timers', () => {
+    const hunting = Object.freeze({
+      ...spawnPredator(1), state: 'HUNT' as const, target: Object.freeze(player), loudMs: 1800, quietMs: 50,
+    });
+    const echo = Object.freeze({ x: 490, y: 60 });
+    const investigating = stepPredator(hunting, { ...step, echo });
+    expect(investigating).toMatchObject({
+      x: 498.2, state: 'INVESTIGATE_ECHO', target: echo, loudMs: 0, quietMs: 0,
+    });
+    expect(investigating.target).not.toBe(echo);
+    expect(stepPredator(investigating, { ...step, player: { x: 570, y: 60 } })?.target).toEqual(echo);
+  });
+
+  it('ignores invalid time and stops exactly at its target rather than overshooting', () => {
+    const home = spawnPredator(1);
+    expect(stepPredator(home, { ...step, dtMs: -1 })).toBe(home);
+    expect(stepPredator(home, { ...step, elapsedMs: Number.NaN })).toBe(home);
+    expect(stepPredator(home, { ...step, echo: { x: 499, y: 60 } })).toMatchObject({ x: 499, y: 60 });
+  });
+});
