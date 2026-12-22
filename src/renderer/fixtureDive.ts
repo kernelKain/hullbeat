@@ -1,0 +1,143 @@
+import { spawnPredator, type Point } from '../engine/predatorAi';
+import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
+import { ShutterDetector } from '../engine/shutterDetector';
+import { createDive, stepDive, type DiveState } from '../engine/stealthEngine';
+import { MAX_TRACE_SAMPLES, type BiometricFrame } from '../shared/contracts';
+
+export type Profile = 'steady' | 'stress' | 'degraded' | 'stale';
+
+export interface ConsoleFrame {
+  dive: DiveState;
+  frame: BiometricFrame;
+  deltaBpm: number | null;
+  cooldownMs: number;
+  timeMs: number;
+}
+
+const START_MS = 30_000;
+const IDLE = { x: 0, y: 0 };
+const TAU = Math.PI * 2;
+
+function lobe(phase: number, center: number, width: number): number {
+  return Math.exp(-((phase - center) ** 2) / width ** 2);
+}
+
+function signal(monoMs: number, seq: number, profile: Profile, isTalking: boolean): BiometricFrame {
+  const t = (monoMs - START_MS) / 1000;
+  const obscured = profile === 'degraded';
+  const stress = profile === 'stress';
+  return {
+    seq,
+    monoMs,
+    pulseBpm: t < 0 ? 68 : (stress ? 91 : 72) + 2 * Math.sin(t * 0.64),
+    pulseConf: 96,
+    pulseStable: true,
+    ppgTrace: Array.from({ length: MAX_TRACE_SAMPLES }, (_, i) => {
+      const s = t - (MAX_TRACE_SAMPLES - 1 - i) * 0.058;
+      const beat = s * (stress ? 91 : 72) / 60 + 0.48 + 0.07 * Math.sin(s * 0.63);
+      const phase = beat - Math.floor(beat);
+      return 0.08 + (0.87 + 0.06 * Math.sin(s * 1.2)) * lobe(phase, 0.24, 0.11)
+        + 0.35 * lobe(phase, 0.49, 0.16) - 0.065 * lobe(phase, 0.38, 0.035);
+    }),
+    breathBpm: obscured ? null : 14,
+    breathConf: obscured ? 18 : 92,
+    breathStable: !obscured,
+    breathTrace: Array.from({ length: MAX_TRACE_SAMPLES }, (_, i) => {
+      const s = t - (MAX_TRACE_SAMPLES - 1 - i) * 0.096;
+      const phase = s * 14 / 60 * TAU + 0.35;
+      return obscured ? 0.04 * Math.sin(s * 9) : 0.78 * Math.sin(phase) + 0.11 * Math.sin(phase * 2 - 0.8);
+    }),
+    isTalking,
+    isBlinking: false,
+    earScore: 0.28,
+    opticalCode: obscured ? 7 : 0,
+    opticalHint: obscured ? 'Chest signal obscured' : '',
+    sensorMode: 'WARMING_UP',
+  };
+}
+
+export class FixtureDive {
+  profile: Profile = 'steady';
+  paused = false;
+  private now = START_MS;
+  private running = false;
+  private whisperUntil = 0;
+  private pingRequested = false;
+  private readonly sensor = new SensorNormalizer();
+  private readonly shutter = new ShutterDetector();
+  private normalized: NormalizedSample;
+  private view: ConsoleFrame;
+
+  constructor(sector: 1 | 2 = 2) {
+    this.sensor.update(signal(0, 0, 'steady', false));
+    this.sensor.update(signal(12_000, 1, 'steady', false));
+    const frame = signal(START_MS, 2, 'steady', false);
+    const normalized = this.sensor.update(frame);
+    if (!normalized) throw new Error('Fixture clock could not be initialized');
+    this.normalized = normalized;
+    frame.sensorMode = normalized.sensorMode;
+    this.shutter.update(frame);
+    const dive = createDive(START_MS);
+    const seed = sector === 2
+      ? { ...dive, sector, player: { x: 1230, y: 90 }, predator: spawnPredator(2), oxygen: 76, elapsedMs: 52_000 }
+      : dive;
+    this.view = { dive: seed, frame, deltaBpm: normalized.deltaBpm, cooldownMs: 0, timeMs: this.now };
+    this.advance(this.now, IDLE);
+  }
+
+  whisper() {
+    if (!this.paused) {
+      this.whisperUntil = this.now + 1000;
+      this.running = true;
+    }
+  }
+
+  ping() {
+    if (!this.paused) {
+      this.pingRequested = true;
+      this.running = true;
+    }
+  }
+
+  tick(dtMs: number, move: Point): ConsoleFrame {
+    const until = this.now + dtMs;
+    if (this.paused || this.view.dive.outcome || !Number.isFinite(until) || until <= this.now) return this.view;
+    if (move.x !== 0 || move.y !== 0) this.running = true;
+    while (this.now < until && !this.view.dive.outcome) {
+      this.advance(Math.min(until, this.now + 50), move);
+    }
+    return this.view;
+  }
+
+  private advance(nowMs: number, move: Point) {
+    this.now = nowMs;
+    let { frame, dive, cooldownMs } = this.view;
+    let pingFired = false;
+    if (this.profile !== 'stale' && nowMs > frame.monoMs) {
+      frame = signal(nowMs, frame.seq + 1, this.profile, nowMs < this.whisperUntil);
+      const normalized = this.sensor.update(frame);
+      if (normalized) this.normalized = normalized;
+      frame.sensorMode = this.normalized.sensorMode;
+      const ping = this.shutter.update({ ...frame, spacePressed: this.pingRequested });
+      pingFired = ping?.fired ?? false;
+      cooldownMs = ping?.cooldownRemainingMs ?? cooldownMs;
+    }
+    this.pingRequested = false;
+    if (!this.running) dive = { ...dive, nowMs };
+    dive = stepDive(dive, {
+      nowMs,
+      sensor: this.normalized,
+      move,
+      breathTrace: frame.breathTrace,
+      opticalHint: frame.opticalHint,
+      pingFired,
+    });
+    this.view = {
+      dive,
+      frame,
+      deltaBpm: this.normalized.deltaBpm,
+      cooldownMs,
+      timeMs: dive.status === 'SENSOR_STALE' ? this.view.timeMs : nowMs,
+    };
+  }
+}

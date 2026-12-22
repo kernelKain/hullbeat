@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import './styles.css';
+import { SonarConsole } from './SonarConsole';
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
@@ -10,6 +11,6 @@ if (!rootEl) {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App />
+    {new URLSearchParams(location.search).get('probe') === '1' ? <App /> : <SonarConsole />}
   </StrictMode>,
 );
