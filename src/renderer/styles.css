@@ -1,0 +1,65 @@
+:root {
+  --bezel-warm: #E5D7BF;
+  --bezel-ink: #1F2421;
+  --crt-cavity: #07110D;
+  --crt-panel: #0C1A15;
+  --crt-hairline: #1F3D31;
+  --phosphor-calm: #4FFFB0;
+  --phosphor-secondary: #9ADBC0;
+  --phosphor-warn: #FFB84D;
+  --phosphor-threat: #FF5C5C;
+  --focus-ring: #FFF2B2;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', 'DejaVu Sans Mono', ui-monospace, monospace;
+  --font-prose: system-ui, -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--bezel-warm);
+  color: var(--phosphor-calm);
+  font-family: var(--font-mono);
+}
+
+.hullbeat-shell {
+  width: 100%;
+  height: 100%;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+}
+
+.hullbeat-cavity {
+  flex: 1;
+  background: var(--crt-cavity);
+  border: 1px solid var(--crt-hairline);
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+
+.hullbeat-cavity h1 {
+  margin: 0;
+  letter-spacing: 0.16em;
+  font-size: 1.5rem;
+}
+
+.hullbeat-cavity p {
+  margin: 0;
+  max-width: 560px;
+  color: var(--phosphor-secondary);
+  font-family: var(--font-prose);
+  font-size: 14px;
+  line-height: 1.5;
+}
