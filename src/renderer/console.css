@@ -9,7 +9,7 @@
   padding: var(--bezel);
   position: relative;
   isolation: isolate;
-  overflow-x: clip;
+  overflow: clip;
   background: linear-gradient(180deg, #1b2a24, #0f1815);
   box-shadow: inset 0 1px 0 #314b40, inset 0 -2px 10px #040907;
   font: 13px/1.4 var(--font-mono);
@@ -18,6 +18,7 @@
 
 .console-shell.console-bright {
   --bezel: clamp(44px, 6.8vh, 68px);
+  padding: clamp(44px, 6.8vh, 68px);
   background: #fffaf0;
   box-shadow: inset 0 0 36px #fff1cf, inset 0 0 4px #ffffff;
 }
@@ -778,4 +779,107 @@
   .hb-guide-dock { width: calc(100% - 20px); }
   .hb-guide-copy p { font-size: 11px; }
   .hb-extraction, .hb-scale { gap: 4px; padding: 4px 6px; }
+}
+
+/* Phase N: Diegetic Presage Bio-Sync HUD & Listening Gate Sync Bar */
+.hb-cache-pill {
+  color: #ebbdff !important;
+  border-color: rgba(208, 128, 255, 0.52) !important;
+  background: rgba(34, 14, 48, 0.86) !important;
+}
+.hb-current-pill {
+  color: #7eefff !important;
+  border-color: rgba(94, 232, 255, 0.45) !important;
+  background: rgba(8, 30, 38, 0.84) !important;
+}
+.hb-gate-hud {
+  width: min(390px, calc(100% - 24px));
+  padding: 8px 12px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 94, 108, 0.55);
+  background: rgba(22, 8, 14, 0.88);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.42);
+  pointer-events: none;
+}
+.hb-gate-hud-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  letter-spacing: 0.09em;
+  color: #ffd3d8;
+}
+.hb-gate-hud-head span {
+  font-family: var(--font-mono);
+  color: var(--amber);
+}
+.hb-gate-bar {
+  margin: 6px 0 4px;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.hb-gate-bar i {
+  display: block;
+  height: 100%;
+  background: #ff5564;
+  transition: width 120ms linear, background-color 180ms ease;
+}
+.hb-gate-bar i[data-stage="sync"] {
+  background: linear-gradient(90deg, #ffb84d, #4dffb8);
+}
+.hb-gate-hud p {
+  margin: 0;
+  font-size: 0.69rem;
+  color: rgba(235, 245, 240, 0.78);
+}
+.hb-biosync-strip {
+  position: absolute;
+  left: 50%;
+  bottom: 12px;
+  transform: translateX(-50%);
+  z-index: 4;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  max-width: calc(100% - 340px);
+  pointer-events: none;
+}
+.hb-bio-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(118, 224, 194, 0.28);
+  background: rgba(6, 18, 17, 0.84);
+  backdrop-filter: blur(6px);
+  color: #bfe8db;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+.hb-bio-chip[data-active="true"] {
+  border-color: rgba(77, 255, 184, 0.7);
+  background: rgba(8, 38, 30, 0.9);
+  color: #6cffc6;
+  box-shadow: 0 0 12px rgba(77, 255, 184, 0.22);
+}
+.hb-bio-echo {
+  border-color: rgba(94, 242, 255, 0.72);
+  background: rgba(8, 34, 44, 0.9);
+  color: #82f6ff;
+}
+.hb-bio-voice {
+  border-color: rgba(214, 134, 255, 0.72);
+  background: rgba(34, 14, 48, 0.9);
+  color: #ebbdff;
+}
+@media (max-width: 900px) {
+  .hb-biosync-strip {
+    max-width: calc(100% - 24px);
+    bottom: 44px;
+  }
 }

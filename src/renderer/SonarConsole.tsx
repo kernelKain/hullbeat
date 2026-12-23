@@ -695,6 +695,17 @@ function ConsoleSession({
   const pickup = dive.lastPickupMs > 0 && pickupAge < 1400;
   const salvageAge = dive.elapsedMs - dive.lastSalvageMs;
   const salvage = dive.lastSalvageMs > 0 && salvageAge < 1800;
+  const cacheAge = dive.elapsedMs - dive.lastCacheUnlockMs;
+  const cacheUnlocked = dive.lastCacheUnlockMs > 0 && cacheAge < 2200;
+  const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
+  const approachingGate = dive.listeningGates.find((g) => !g.unlocked && g.x - dive.player.x > -18 && g.x - dive.player.x <= 240) ?? null;
+  const nearbyCache = dive.resonanceCaches
+    .filter((c) => !c.unlocked)
+    .map((c) => ({ cache: c, dist: Math.hypot(c.x - dive.player.x, c.y - dive.player.y) }))
+    .filter((item) => item.dist <= 220)
+    .sort((a, b) => a.dist - b.dist)[0] ?? null;
+  const calmPct = Math.round(dive.calmSync * 100);
+  const breathArrow = dive.breathPhase === 'INHALE' ? '▲ INHALE' : dive.breathPhase === 'EXHALE' ? '▼ EXHALE' : '• STEADY';
   const fatalError = sensorError && !sensorError.recoverable ? describeSensorError(sensorError.code) : null;
   const outcome = dive.outcome ? OUTCOMES[dive.outcome] : null;
   const status = fatalError ? [fatalError.title, fatalError.action] : outcome ?? (lost ? ['SIGNAL LOST', live ? 'Dive held while awaiting fresh telemetry.'
@@ -835,8 +846,32 @@ function ConsoleSession({
               {dive.leviathanStunMs > 0 && !status && <span className="hb-salvage-pill">LEVIATHAN STUNNED</span>}
               {pickup && <span className="hb-pickup-pill">+25% O₂</span>}
               {salvage && <span className="hb-salvage-pill">SALVAGE · +1 HULL · +1 TORP</span>}
+              {cacheUnlocked && <span className="hb-cache-pill">VOICE CACHE UNLOCKED · +1 TORP · +1 FLARE</span>}
+              {dive.gateAlarmUntilMs > dive.elapsedMs && !status && <span className="hb-scare-pill">GATE ALARM BREACH · +180m NOISE</span>}
+              {dive.inCurrent && !status && <span className="hb-current-pill">{dive.silentBallastActive ? 'CROSS-CURRENT · BALLAST -75% DRIFT' : 'HYDROTHERMAL CROSS-CURRENT'}</span>}
             </div>
+            {approachingGate && !status && (
+              <div className="hb-gate-hud" role="status" aria-live="polite">
+                <div className="hb-gate-hud-head">
+                  <strong>ABYSSAL LISTENING GATE · {Math.max(0, Math.round(approachingGate.x - dive.player.x))}m</strong>
+                  <span>{Math.round(approachingGate.syncProgress * 100)}% SYNC</span>
+                </div>
+                <div className="hb-gate-bar">
+                  <i style={{ width: `${Math.round(approachingGate.syncProgress * 100)}%` }} data-stage={approachingGate.syncProgress > 0.35 ? 'sync' : 'lock'} />
+                </div>
+                <p>Hold calm pulse (Δ≤+6) or steady breath 2.5s to open silently — or push to force-ram.</p>
+              </div>
+            )}
           </div>
+          {!status && (
+            <div className="hb-biosync-strip" aria-label="Presage biometric gameplay status">
+              <span className="hb-bio-chip" data-active={dive.silentBallastActive ? 'true' : undefined}>
+                {dive.silentBallastActive ? 'SILENT BALLAST · -35% RING · +O₂' : `BIO-CALM ${calmPct}% · ${breathArrow}`}
+              </span>
+              {deepEchoActive && <span className="hb-bio-chip hb-bio-echo">EYE SHUTTER · DEEP ECHO 2× STUN</span>}
+              {nearbyCache && <span className="hb-bio-chip hb-bio-voice">VOICE CACHE {Math.round(nearbyCache.dist)}m · SPEAK ALOUD</span>}
+            </div>
+          )}
           {!use3D && <div className="hb-scale" aria-hidden="true"><i />100 m</div>}
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
@@ -888,8 +923,8 @@ function ConsoleSession({
               <dt>SHIFT</dt><dd>Flank Boost. Faster velocity and FOV warp at higher noise &amp; O₂ cost.</dd>
               <dt>E / Left Click</dt><dd>Acoustic Torpedo (3 max). Demolishes mines or stuns the Leviathan for 7s; triggers a +160 m noise burst.</dd>
               <dt>Q</dt><dd>Countermeasure Flare (2 charges, 14s recharge). Blinds and diverts a hunting Leviathan for 6s.</dd>
-              <dt>SPACE / Eye shutter</dt><dd>Active Sonar. In live mode, close your eyes for 0.5s to ping.</dd>
-              <dt>F / Whisper</dt><dd>Drop a Decoy Echo. Press F in fixture mode; whisper aloud in live mode.</dd>
+              <dt>Eye shutter (0.5s) / SPACE</dt><dd>Active Sonar. Closing your eyes for 0.5s in live mode fires Deep Echolocation (620m cyan scan + 2× Leviathan torpedo stun = 14s).</dd>
+              <dt>Speak aloud / F</dt><dd>Drop a Decoy Echo AND shatter sealed violet Voice Resonance Caches (+1 Torpedo &amp; +1 Flare) in live mode.</dd>
               <dt>V / P / M / Esc</dt><dd>Switch 3D chase/cockpit dome view, toggle PIP preview, mute audio, or pause.</dd>
             </dl>
           </section>
@@ -900,12 +935,15 @@ function ConsoleSession({
               <dt>Golden Salvage Pods</dt><dd>Restore +1 hull plate and +1 acoustic torpedo once per pod.</dd>
               <dt>Cyan O₂ vents</dt><dd>Refill up to 25% of the tank once when you pass through.</dd>
               <dt>Amber thermal plumes</dt><dd>Cut the acoustic ring by 50%, down to a minimum of 18 m.</dd>
-              <dt>Anglerfish Leviathan</dt><dd>Hunts loud submarines, lunges close-in, and retreats when stunned by a torpedo.</dd>
+              <dt>Abyssal Listening Gates</dt><dd>3 hydrophone barriers block the canyon. Hold calm pulse (Δ≤+6) or steady breath for 2.5s to open silently, or ram through with an alarm burst.</dd>
+              <dt>Voice Resonance Caches</dt><dd>3 floating violet crystal vaults that unlock when you speak/whisper aloud within 110 m, granting +1 Torpedo &amp; +1 Flare.</dd>
+              <dt>Hydrothermal Cross-Currents</dt><dd>Lateral canyon streams push your sub off-course unless counter-steered or dampened 75% by Silent Ballast.</dd>
+              <dt>Anglerfish Leviathan</dt><dd>Hunts loud submarines, lunges close-in, and retreats when stunned by a torpedo (2× stun under Eye-Shutter Deep Echo).</dd>
             </dl>
           </section>
           <section aria-labelledby="hb-manual-biometrics">
-            <h3 id="hb-manual-biometrics">Biometric rules</h3>
-            <p>Pulse above your resting BPM expands the acoustic ring and drives the adaptive soundtrack. Calm breathing stabilizes ballast. Deep-sea scares track your live pulse &amp; breathing shifts and show real-time callouts.</p>
+            <h3 id="hb-manual-biometrics">Presage SmartSpectra Biometric Verbs</h3>
+            <p><strong>1. Pulse:</strong> Elevated BPM expands your acoustic ring &amp; locks Listening Gates. <strong>2. Breathing:</strong> Live chest motion trims depth; slow steady breaths lock <em>Silent Ballast</em> (-35% ring, +2.2%/s O₂ regen, -75% current drift). <strong>3. Voice:</strong> Speaking aloud drops Decoy Echoes &amp; unlocks Resonance Caches. <strong>4. Eye Shutter (0.5s):</strong> Unleashes Deep Echolocation &amp; exposes the Leviathan weak spot.</p>
           </section>
         </div>
         <footer><button type="button" onClick={() => { setGuideVisible(true); changeManual(false); }}>Show mission guide</button></footer>
