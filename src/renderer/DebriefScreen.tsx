@@ -1,10 +1,12 @@
-import { CAMPAIGN_LEVELS } from '../engine/campaign';
-import { ArrowLeft, Download, RotateCcw, Trash2 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import type { DiveEventType, DiveSessionLog } from '../shared/contracts';
+import { CAMPAIGN_LEVELS, type LevelId } from '../engine/campaign';
+import { ArrowLeft, ArrowRight, Download, Radar, RotateCcw, Trash2, Trophy } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import type { DiveSessionLog } from '../shared/contracts';
+import { getDebriefNavigation } from './debriefNavigation';
 import { createSampleDiveLog } from './diveRecorder';
 import type { OpticalCoaching } from './fastRedive';
-import { drawStripChart, formatDiveDuration, renderStripChartPng, STRIP_HEIGHT, STRIP_WIDTH } from './stripChart';
+import { InteractiveStripChart } from './InteractiveStripChart';
+import { formatDiveDuration, renderStripChartPng, STRIP_HEIGHT, STRIP_WIDTH } from './stripChart';
 import './consent.css';
 import './debrief.css';
 
@@ -19,13 +21,10 @@ interface DebriefScreenProps {
   coaching?: OpticalCoaching | null;
   onExport?: (log: DiveSessionLog, png: string) => Promise<string>;
   onDeleteAllLogs?: () => void;
-  onDiveAgain: () => void;
+  onLaunchLevel?: (id: LevelId) => void;
+  onMissionSelect: () => void;
   onReturnToConsent: () => void;
 }
-
-const EVENT_LABELS: [DiveEventType, string][] = [
-  ['PING', 'Pings'], ['DECOY_WHISPER', 'Whispers'], ['CLOSE_CALL', 'Close calls'], ['DEGRADED', 'Degraded'], ['BREACH', 'Breaches'],
-];
 
 function download(url: string, name: string) {
   const link = document.createElement('a');
@@ -49,15 +48,24 @@ function downloadPair(log: DiveSessionLog, png: string): string {
 
 export function DebriefScreen({
   log, synthetic = false, logCount = null, storageStatus, deleting = false, restarting = false, fastLaunch = false, coaching = null,
-  onExport, onDeleteAllLogs, onDiveAgain, onReturnToConsent,
+  onExport, onDeleteAllLogs, onLaunchLevel, onMissionSelect, onReturnToConsent,
 }: DebriefScreenProps) {
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<{ text: string; error: boolean } | null>(null);
-  const drawing = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    const ctx = drawing.current?.getContext('2d');
-    if (ctx) drawStripChart(ctx, log, { synthetic });
-  }, [log, synthetic]);
+  const nav = getDebriefNavigation(log, synthetic, fastLaunch);
+  const busy = exporting || deleting || restarting;
+  const nextLevel = nav.next;
+  const replay = nav.replay;
+  const cleared = Boolean(nextLevel || nav.campaignCleared);
+  const campaignActions = <>
+    {replay && onLaunchLevel && <button type="button" disabled={busy}
+      aria-describedby={fastLaunch ? 'debrief-fast-consent' : undefined} onClick={() => onLaunchLevel(replay)}>
+      <RotateCcw size={15} aria-hidden="true" /> Replay Level
+    </button>}
+    <button type="button" disabled={busy} onClick={onMissionSelect}>
+      <Radar size={15} aria-hidden="true" /> Mission Select
+    </button>
+  </>;
 
   async function exportChart() {
     if (exporting) return;
@@ -74,7 +82,6 @@ export function DebriefScreen({
     }
   }
 
-  const counts = Object.fromEntries(EVENT_LABELS.map(([type]) => [type, log.events.filter((event) => event.type === type).length]));
   return <main className="manifest-shell debrief-shell">
     <span className="hb-bezel-mark" aria-hidden="true">HB–02 / POST-DIVE DEBRIEF</span>
     <i className="hb-screw hb-screw-nw" aria-hidden="true" /><i className="hb-screw hb-screw-ne" aria-hidden="true" />
@@ -91,6 +98,23 @@ export function DebriefScreen({
       </header>
 
       <div className="debrief-content">
+        {cleared && <section className="debrief-unlock" aria-label="Campaign progress">
+          <Trophy size={24} aria-hidden="true" />
+          <div><h2>{nextLevel ? `LEVEL ${nextLevel} UNLOCKED` : 'CAMPAIGN CLEARED'}</h2>
+            <p>{nextLevel ? CAMPAIGN_LEVELS[nextLevel].name : 'All three missions extracted. Replay any route to improve your grades.'}</p>
+          </div>
+          <div className="debrief-navigation">
+            {nextLevel && onLaunchLevel && <button type="button" className="debrief-next" disabled={busy}
+              aria-describedby={nav.launch === 'fast' ? 'debrief-fast-consent' : undefined} onClick={() => onLaunchLevel(nextLevel)}>
+              {nav.launch === 'fast' ? 'Next Level (Fast Launch)' : nav.launch === 'fixture' ? 'Next Level (Offline Fixture)' : 'Next Level'}
+              <ArrowRight size={16} aria-hidden="true" />
+            </button>}
+            {campaignActions}
+          </div>
+        </section>}
+        {fastLaunch && <p className="debrief-fast-consent" id="debrief-fast-consent">
+          Fast Launch starts a new camera session. Frames stay local and SDK telemetry stays off. Mission Select does not start the camera.
+        </p>}
         <dl className="debrief-summary" aria-label="Dive summary">
           <div className="debrief-grade"><dt>Silent Running Grade</dt><dd data-grade={log.silentRunningGrade}>{log.silentRunningGrade}</dd></div>
           <div><dt>Outcome</dt><dd data-outcome={log.outcome}>{log.outcome.replaceAll('_', ' ')}</dd></div>
@@ -104,14 +128,7 @@ export function DebriefScreen({
           <p>{log.composure.calmSeconds}s calm · {log.composure.silentGates}/{log.levelId ? CAMPAIGN_LEVELS[log.levelId].gateXs.length : 3} silent gates · {log.composure.voiceCaches}/3 voice caches
             {' · '}{log.composure.deepEchoPings} eye-shutter echoes · {log.composure.deadSilentUses} Dead Silent</p>
         </section>}
-        <figure className="debrief-chart">
-          <canvas ref={drawing} width={STRIP_WIDTH} height={STRIP_HEIGHT}
-            aria-label="Naval sonar strip chart of the route, events, pulse, and respiration stability" role="img" />
-          <figcaption>
-            <span>{synthetic ? 'FIXTURE SIMULATION' : 'LOCAL DIVE RECORD'} / {STRIP_WIDTH} × {STRIP_HEIGHT} PNG</span>
-            <span>{EVENT_LABELS.map(([type, label]) => `${label} ${counts[type]}`).join(' · ')}</span>
-          </figcaption>
-        </figure>
+        <InteractiveStripChart key={log.startedAtIso} log={log} synthetic={synthetic} />
         {coaching && <section className="debrief-coaching" aria-labelledby="debrief-coaching-title">
           <h2 id="debrief-coaching-title">Sensor &amp; Posture Note</h2>
           {coaching.needsRecalibration
@@ -121,25 +138,18 @@ export function DebriefScreen({
       </div>
 
       <footer className="manifest-storage debrief-actions">
-        {fastLaunch && <p className="debrief-fast-consent" id="debrief-fast-consent">
-          Fast Launch authorizes live play in Mission Select. The camera only opens when you launch a live mission.
-          Frames stay local and SDK telemetry stays off.
-        </p>}
         <div className="debrief-file-actions">
           <button className="debrief-export" type="button" disabled={exporting || deleting || restarting} onClick={() => { void exportChart(); }}>
             <Download size={16} aria-hidden="true" />{exporting ? 'Exporting…' : 'Export PNG + JSON'}
           </button>
+          <span>{STRIP_WIDTH} × {STRIP_HEIGHT} PNG</span>
           <span>Saved local logs: {logCount ?? '—'}</span>
           <button type="button" className="manifest-delete" disabled={!onDeleteAllLogs || !logCount || deleting || exporting || restarting}
             onClick={() => { setExportStatus(null); onDeleteAllLogs?.(); }}>
             <Trash2 size={16} aria-hidden="true" />{deleting ? 'Deleting…' : 'Delete All Local Logs'}</button>
         </div>
         <div className="debrief-navigation">
-          <button type="button" className={fastLaunch ? 'debrief-fast' : undefined} disabled={exporting || deleting || restarting}
-            aria-describedby={fastLaunch ? 'debrief-fast-consent' : undefined} onClick={onDiveAgain}>
-            <RotateCcw size={15} aria-hidden="true" />
-            {restarting ? 'Opening camera…' : fastLaunch ? 'Mission Select (Fast Launch)' : 'Mission Select'}
-          </button>
+          {!cleared && campaignActions}
           <button type="button" disabled={exporting || deleting || restarting} onClick={onReturnToConsent}>
             <ArrowLeft size={15} aria-hidden="true" /> {fastLaunch ? 'Re-Calibrate Baseline (30s)' : 'Return to Consent'}
           </button>
@@ -182,6 +192,6 @@ export function DebriefPreview() {
         setStatus(`Deleted ${result.data} local files.`);
       }).catch(() => setStatus('Could not delete the local logs.')).finally(() => setDeleting(false));
     })}
-    onDiveAgain={() => { window.location.search = '?fixture=1'; }}
+    onMissionSelect={() => { window.location.search = ''; }}
     onReturnToConsent={() => { window.location.search = ''; }} />;
 }

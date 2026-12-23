@@ -20,12 +20,8 @@ export type ComposureGrade = Exclude<SilentRunningGrade, 'BREACH'>;
 
 export type DiveOutcome = 'EXTRACTED' | 'HULL_BREACH' | 'O2_DEPLETED' | 'ABORTED';
 
-export type DiveEventType =
-  | 'DECOY_WHISPER'
-  | 'PING'
-  | 'DEGRADED'
-  | 'CLOSE_CALL'
-  | 'BREACH';
+export const DIVE_EVENT_TYPES = ['PING', 'DECOY_WHISPER', 'DEGRADED', 'CLOSE_CALL', 'BREACH', 'CHECKPOINT', 'SILENT_GATE'] as const;
+export type DiveEventType = typeof DIVE_EVENT_TYPES[number];
 
 export type SensorErrorCode =
   | 'CONSENT_REQUIRED'
@@ -101,6 +97,7 @@ export interface DiveTrackPoint {
   t: number;
   x: number;
   y: number;
+  z?: number;
   ringR: number;
   predatorDist: number;
 }

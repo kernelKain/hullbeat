@@ -57,6 +57,8 @@ export class DiveRecorder {
   private previousPing = 0;
   private previousEcho: ConsoleFrame['dive']['echo'] = null;
   private previousMode: SensorMode = 'IDLE';
+  private previousCheckpoint: string | null = null;
+  private readonly silentGateIds = new Set<string>();
   private lastCloseCall = -Infinity;
   private closeCalls = 0;
   private breached = false;
@@ -90,12 +92,22 @@ export class DiveRecorder {
     if (interval > this.sampleInterval && this.track.length < MAX_POINTS
         && finite(player.x) && finite(player.y) && finite(ringR) && finite(predatorDist)) {
       this.sampleInterval = interval;
-      this.track.push({ t, x: rounded(player.x), y: rounded(player.y), ringR: rounded(ringR), predatorDist: rounded(predatorDist) });
+      this.track.push({ t, x: rounded(player.x), y: rounded(player.y),
+        ...(finite(player.z) ? { z: rounded(player.z) } : {}), ringR: rounded(ringR), predatorDist: rounded(predatorDist) });
       this.bioSeries.push({ t, bpm: finite(pulseBpm) ? rounded(pulseBpm) : null, breathStd: breathDeviation(frame.breathTrace), mode: sensorMode });
     }
     if (pingUntilMs > this.previousPing) this.event('PING', t, player);
     if (echo && echo !== this.previousEcho) this.event('DECOY_WHISPER', t, echo);
     if (sensorMode === 'PULSE_ACOUSTIC_DEGRADED' && sensorMode !== this.previousMode) this.event('DEGRADED', t, player);
+    if (dive.checkpoint && dive.checkpoint.id !== this.previousCheckpoint) {
+      this.event('CHECKPOINT', t, dive.checkpoint.player);
+      this.previousCheckpoint = dive.checkpoint.id;
+    }
+    for (const gate of dive.listeningGates) {
+      if (!gate.unlocked || gate.alarmTriggered || this.silentGateIds.has(gate.id)) continue;
+      this.event('SILENT_GATE', t, { x: gate.x, y: gate.apertureY });
+      this.silentGateIds.add(gate.id);
+    }
     if (predatorDist < 95 && elapsedMs - this.lastCloseCall >= CLOSE_CALL_MS) {
       this.lastCloseCall = elapsedMs;
       this.closeCalls += 1;
@@ -153,7 +165,7 @@ export function createSampleDiveLog(): DiveSessionLog {
     const bpm = t === 82 ? 80.2 : 66 + 2.4 * Math.sin(t / 9) ** 2 + encounter * 11.8 + 4 * pulse(t, 112, 5);
     const degraded = t >= 102 && t < 113;
     track.push({
-      t, x: rounded(x), y: rounded(y),
+      t, x: rounded(x), y: rounded(y), z: rounded(9 * Math.sin(t * 0.11) - 3 * Math.sin(t * 0.38)),
       ringR: rounded(36 + (bpm - 66) * 3 + breathStd * 30 + pulse(t, 63, 1.7) * 152),
       predatorDist: rounded(170 + 145 * Math.cos(t / 12) ** 2 - encounter * 114),
     });

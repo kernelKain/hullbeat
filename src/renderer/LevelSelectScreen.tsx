@@ -11,6 +11,7 @@ interface LevelSelectScreenProps {
   liveApproved: boolean;
   starting: boolean;
   fastLaunch: boolean;
+  recommendedLevel?: LevelId | null;
   sensorError: Pick<SensorErrorEvent, 'code' | 'message'> | null;
   onLaunch: (id: LevelId, mode: MissionMode) => void;
   onBack: () => void;
@@ -41,7 +42,7 @@ function MissionPlot({ level }: { level: CampaignLevel }) {
 }
 
 export function LevelSelectScreen({
-  progress, liveApproved, starting, fastLaunch, sensorError, onLaunch, onBack, onReset,
+  progress, liveApproved, starting, fastLaunch, recommendedLevel, sensorError, onLaunch, onBack, onReset,
 }: LevelSelectScreenProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetNotice, setResetNotice] = useState(false);
@@ -99,6 +100,7 @@ export function LevelSelectScreen({
                 </span>
               </div>
               <h2 id={`mission-level-${id}`}>{level.name}</h2>
+              {id === recommendedLevel && unlocked && <p className="mission-range-copy">SELECTED FROM DEBRIEF</p>}
               <p className="mission-range-copy">{level.lengthM.toLocaleString('en-US')} m <span>·</span> {level.checkpointXs.length} checkpoints</p>
               <dl className="mission-intel">
                 <div><dt>Threats</dt><dd>{brief.threats.join(' · ')}</dd></div>

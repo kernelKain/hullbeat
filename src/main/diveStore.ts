@@ -2,14 +2,14 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { CAMPAIGN_LEVELS } from '../engine/campaign';
-import { MAX_EXPORT_JSON_BYTES, MAX_EXPORT_PNG_BYTES, type ExportDiveResult, type IpcResult } from '../shared/contracts';
+import { DIVE_EVENT_TYPES, MAX_EXPORT_JSON_BYTES, MAX_EXPORT_PNG_BYTES, type ExportDiveResult, type IpcResult } from '../shared/contracts';
 
 const PNG_PREFIX = 'data:image/png;base64,';
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const GRADES = ['S', 'A', 'B', 'C', 'BREACH'];
 const OUTCOMES = ['EXTRACTED', 'HULL_BREACH', 'O2_DEPLETED', 'ABORTED'];
 const MODES = ['IDLE', 'WARMING_UP', 'FULL_TELEMETRY', 'PULSE_ACOUSTIC_DEGRADED'];
-const EVENTS = ['DECOY_WHISPER', 'PING', 'DEGRADED', 'CLOSE_CALL', 'BREACH'];
+const TRACK_KEYS = ['t', 'x', 'y', 'ringR', 'predatorDist'];
 
 function hasKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -54,13 +54,13 @@ function serializeLog(value: unknown): string | null {
         || !finite(c.voiceCaches) || !Number.isInteger(c.voiceCaches) || c.voiceCaches < 0 || c.voiceCaches > 3
         || ![c.deepEchoPings, c.deadSilentUses].every((n) => finite(n) && Number.isSafeInteger(n) && n >= 0)) return null;
     }
-    if (!series(value.track, (entry) => hasKeys(entry, ['t', 'x', 'y', 'ringR', 'predatorDist'])
+    if (!series(value.track, (entry) => (hasKeys(entry, TRACK_KEYS) || (hasKeys(entry, [...TRACK_KEYS, 'z']) && finite(entry.z)))
       && [entry.t, entry.x, entry.y, entry.ringR, entry.predatorDist].every(finite))) return null;
     if (!series(value.bioSeries, (entry) => hasKeys(entry, ['t', 'bpm', 'breathStd', 'mode'])
       && finite(entry.t) && (entry.bpm === null || finite(entry.bpm))
       && (entry.breathStd === null || finite(entry.breathStd)) && oneOf(entry.mode, MODES))) return null;
     if (!series(value.events, (entry) => hasKeys(entry, ['t', 'type', 'x', 'y'])
-      && [entry.t, entry.x, entry.y].every(finite) && oneOf(entry.type, EVENTS))) return null;
+      && [entry.t, entry.x, entry.y].every(finite) && oneOf(entry.type, DIVE_EVENT_TYPES))) return null;
     const json = JSON.stringify(value);
     return Buffer.byteLength(json) <= MAX_EXPORT_JSON_BYTES ? json : null;
   } catch {

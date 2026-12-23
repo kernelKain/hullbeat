@@ -21,8 +21,9 @@ const OUTCOME_COLOR: Record<DiveOutcome, string> = { EXTRACTED: MINT, HULL_BREAC
 const EVENT_STYLE = {
   PING: ['PING', MINT], DECOY_WHISPER: ['DECOY WHISPER', AMBER], DEGRADED: ['DEGRADED', AMBER],
   CLOSE_CALL: ['CLOSE CALL', RED], BREACH: ['BREACH', RED],
+  CHECKPOINT: ['CHECKPOINT', '#f5dd81'], SILENT_GATE: ['SILENT GATE', '#a8a9ff'],
 } satisfies Record<DiveEventType, [string, string]>;
-const LEGEND = ['PING', 'DECOY_WHISPER', 'DEGRADED', 'CLOSE_CALL', 'BREACH'] as const;
+const LEGEND = ['PING', 'DECOY_WHISPER', 'DEGRADED', 'CLOSE_CALL', 'BREACH', 'CHECKPOINT', 'SILENT_GATE'] as const;
 const SECTORS = ['THE SHELF', 'THE NARROWS', 'HADAL GATE'] as const;
 
 type ChartOptions = { synthetic?: boolean };
@@ -95,6 +96,10 @@ function marker(ctx: Ctx, type: DiveEventType, x: number, y: number, size = 8) {
     case 'BREACH':
       ctx.moveTo(-size, -size); ctx.lineTo(size, size);
       ctx.moveTo(-size, size); ctx.lineTo(size, -size); ctx.stroke(); break;
+    case 'CHECKPOINT':
+      ctx.strokeRect(-size * 0.7, -size * 0.7, size * 1.4, size * 1.4); break;
+    case 'SILENT_GATE':
+      ctx.arc(0, 0, size * 0.75, 0, Math.PI * 2); ctx.stroke(); break;
   }
   ctx.restore();
 }
@@ -216,7 +221,7 @@ function drawMap(ctx: Ctx, log: DiveSessionLog) {
     const [label] = EVENT_STYLE[type];
     marker(ctx, type, keyX, 518, 6);
     text(ctx, label, keyX + 13, 523, CREAM, 12);
-    keyX += 45 + ctx.measureText(label).width;
+    keyX += 31 + ctx.measureText(label).width;
   }
   line(ctx, 1006, 518, 1031, 518, MINT, 3); text(ctx, 'QUIET', 1038, 523, INK, 12);
   line(ctx, 1112, 518, 1137, 518, AMBER, 3); text(ctx, 'ELEVATED', 1144, 523, INK, 12);

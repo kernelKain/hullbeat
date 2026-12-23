@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { completeCampaignLevel, type LevelId } from '../engine/campaign';
+import { completeCampaignLevel, isLevelUnlocked, type LevelId } from '../engine/campaign';
 import type { ConsentConfig, DiveSessionLog, IpcResult, PreloadAPI, SensorErrorEvent } from '../shared/contracts';
 import { startCameraPump, type CameraPumpHandle } from './cameraCapture';
 import type { CameraLightStats, CameraPreset } from './cameraOptimizer';
@@ -56,6 +56,7 @@ export function HullbeatApp() {
   const [screen, setScreen] = useState<Screen>('CONSENT_REQUIRED');
   const [progress, setProgress] = useState(() => loadCampaignProgress(getCampaignStorage()));
   const [levelId, setLevelId] = useState<LevelId>(1);
+  const [recommendedLevel, setRecommendedLevel] = useState<LevelId | null>(null);
   const [approvedConsent, setApprovedConsent] = useState<ConsentConfig | null>(null);
   const [missionBaseline, setMissionBaseline] = useState<FastRediveBaseline | null>(null);
   const [logCount, setLogCount] = useState<number | null>(null);
@@ -351,6 +352,7 @@ export function HullbeatApp() {
     setApprovedConsent(null);
     setMissionBaseline(null);
     setSensorError(null);
+    setRecommendedLevel(null);
     setScreen('CONSENT_REQUIRED');
     setDebrief(null);
   }
@@ -366,12 +368,32 @@ export function HullbeatApp() {
   function launchMission(id: LevelId, mode: MissionMode) {
     if (screen !== 'LEVEL_SELECT' || opening.current || !canLaunchMission(progress, id, mode, approvedConsent)) return;
     setLevelId(id);
+    setRecommendedLevel(null);
     if (mode === 'live' && approvedConsent) {
       void beginLive(approvedConsent, missionBaseline ?? undefined);
     } else if (mode === 'fixture') {
       setApprovedConsent(null);
       setMissionBaseline(null);
       setScreen('OFFLINE_FIXTURE');
+    }
+  }
+
+  function launchFromDebrief(id: LevelId) {
+    if (!debrief || screen !== 'DEBRIEF' || opening.current || !isLevelUnlocked(progress, id)) return;
+    if (debrief.synthetic) {
+      setLevelId(id);
+      setDebrief(null);
+      setScreen('OFFLINE_FIXTURE');
+    } else if (debrief.fastBaseline) {
+      const consent = createApprovedConsent();
+      const baseline = debrief.fastBaseline;
+      setRecommendedLevel(id);
+      setLevelId(id);
+      selectMission(consent, baseline);
+      void beginLive(consent, baseline);
+    } else {
+      returnToConsent();
+      setRecommendedLevel(id);
     }
   }
 
@@ -413,7 +435,7 @@ export function HullbeatApp() {
   return <>
     {capturing && <video ref={captureVideoRef} className="hb-hidden-capture" muted playsInline aria-hidden="true" />}
     {screen === 'LEVEL_SELECT' && <LevelSelectScreen progress={progress} liveApproved={approvedConsent !== null}
-      fastLaunch={missionBaseline !== null} starting={starting} sensorError={sensorError}
+      fastLaunch={missionBaseline !== null} starting={starting} sensorError={sensorError} recommendedLevel={recommendedLevel}
       onLaunch={launchMission} onBack={returnToConsent}
       onReset={() => setProgress(resetCampaignProgress(getCampaignStorage()))} />}
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
@@ -432,7 +454,8 @@ export function HullbeatApp() {
       storageStatus={storageStatus} deleting={deleting} onExport={bridge ? exportDive : undefined}
       onDeleteAllLogs={bridge ? () => { void deleteAllLogs(); } : undefined}
       coaching={debrief.coaching} restarting={starting} fastLaunch={debrief.fastBaseline !== null}
-      onDiveAgain={() => {
+      onLaunchLevel={launchFromDebrief} onMissionSelect={() => {
+        setRecommendedLevel(null);
         if (debrief.fastBaseline) selectMission(createApprovedConsent(), debrief.fastBaseline);
         else selectMission(null);
       }}

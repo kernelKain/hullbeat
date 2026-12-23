@@ -22,6 +22,24 @@ function view(elapsedMs: number, dive: Partial<ConsoleFrame['dive']> = {}, delta
 }
 
 describe('diveRecorder', () => {
+  it('records altitude and emits one pin per new checkpoint or silent iris', () => {
+    const recorder = new DiveRecorder();
+    const start = createDive(0, 1);
+    const gate = start.listeningGates[0]!;
+    const alarm = start.listeningGates[1]!;
+    const player = { x: gate.x, y: gate.apertureY, z: 12.25 };
+    const state = {
+      ...start, player, lastCheckpointMs: 500, checkpoint: { id: 'check', player, oxygen: 80, hull: 2, torpedoAmmo: 1, flareCharges: 1 },
+      listeningGates: [{ ...gate, unlocked: true }, { ...alarm, unlocked: true, alarmTriggered: true }],
+    };
+    recorder.record(view(500, { ...state, elapsedMs: 500 }));
+    recorder.record(view(1000, { ...state, elapsedMs: 1000 }));
+    const log = recorder.finalize('ABORTED');
+    expect(log.track[0]).toMatchObject({ z: 12.25 });
+    expect(log.events.filter(({ type }) => ['CHECKPOINT', 'SILENT_GATE'].includes(type))).toMatchObject([
+      { type: 'CHECKPOINT', t: 0.5, x: player.x }, { type: 'SILENT_GATE', t: 0.5, x: gate.x },
+    ]);
+  });
   it.each([
     ['HULL_BREACH', 0, 0, 'BREACH'], ['O2_DEPLETED', 0, 0, 'BREACH'],
     ['EXTRACTED', 10, 0, 'S'], ['EXTRACTED', 10, 1, 'A'], ['EXTRACTED', 18, 2, 'A'],
@@ -93,12 +111,15 @@ describe('diveRecorder', () => {
       recorder.record(view(0));
       const start = createDive();
       recorder.record(view(138_000, { sector: 3, calmMs: 81_000, deadSilentUses: 1, deepEchoPings: 2,
+        checkpoint: { id: 'export-check', player: { x: 2090, y: 7, z: 0 }, oxygen: 80, hull: 2, torpedoAmmo: 1, flareCharges: 1 },
         listeningGates: start.listeningGates.map((g, i) => ({ ...g, unlocked: true, alarmTriggered: i === 0 })),
         resonanceCaches: start.resonanceCaches.map((c, i) => ({ ...c, unlocked: i === 0 })),
       }));
       const log = recorder.finalize('EXTRACTED');
       expect(log.composure).toEqual({ grade: 'A', calmSeconds: 81, silentGates: 2, voiceCaches: 1, deepEchoPings: 2, deadSilentUses: 1 });
       expect(await store.exportDive(log, png)).toMatchObject({ ok: true, data: { savedCount: 1 } });
+      expect(log.events.map(({ type }) => type)).toEqual(expect.arrayContaining(['CHECKPOINT', 'SILENT_GATE']));
+      expect(await store.exportDive({ ...log, track: [{ ...log.track[0], z: Infinity }] }, png)).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
       expect(await store.exportDive({ ...log, composure: { ...log.composure, silentGates: 4 } }, png)).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
       const sample = createSampleDiveLog();
       expect(sample).toEqual(createSampleDiveLog());
