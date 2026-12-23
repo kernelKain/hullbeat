@@ -1,4 +1,20 @@
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import {
+  BloomPerformanceGovernor,
+  createCausticFloorMaterial,
+  createListeningGateMaterial,
+  createVolumetricBeamMaterial,
+  type ListeningGateMaterial,
+} from './abyssalShaders';
+import {
+  createBasaltTextureSet,
+  createHullMetalTextureSet,
+  type ProceduralTextureSet,
+} from './proceduralTextures';
 import { centerY, type Point, type Sector } from '../../engine/predatorAi';
 import { createWorldFeatures, halfWidth, MOVE_PER_SECOND, sectorAt } from '../../engine/stealthEngine';
 import type { ConsoleFrame } from '../fixtureDive';
@@ -110,10 +126,14 @@ function seed(n: number) {
 
 function grid(columns: number, rows: number, vertex: (column: number, row: number) => XYZ) {
   const positions: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
   for (let column = 0; column < columns; column += 1) {
+    const u = column / Math.max(1, columns - 1);
     for (let row = 0; row < rows; row += 1) {
+      const v = row / Math.max(1, rows - 1);
       positions.push(...vertex(column, row));
+      uvs.push(u, v);
       if (column > 0 && row > 0) {
         const i = column * rows + row;
         indices.push(i - rows - 1, i - 1, i, i - rows - 1, i, i - rows);
@@ -122,6 +142,7 @@ function grid(columns: number, rows: number, vertex: (column: number, row: numbe
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   return geometry;
@@ -156,11 +177,18 @@ function flatRing(parent: THREE.Object3D, geometry: THREE.BufferGeometry, color:
   return ring;
 }
 
-function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry) {
+function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: ProceduralTextureSet) {
   const rock = new THREE.MeshStandardMaterial({
-    color: BIOMES[1].rockHex, emissive: BIOMES[1].rockEmissiveHex, roughness: 0.9, metalness: 0.08, side: THREE.DoubleSide,
+    color: BIOMES[1].rockHex,
+    emissive: BIOMES[1].rockEmissiveHex,
+    map: basalt.map,
+    bumpMap: basalt.bumpMap,
+    bumpScale: 3.4,
+    roughness: 0.86,
+    metalness: 0.1,
+    side: THREE.DoubleSide,
   });
-  const wire = new THREE.LineBasicMaterial({ color: MINT, transparent: true, opacity: 0.04, depthWrite: false });
+  const wire = new THREE.LineBasicMaterial({ color: MINT, transparent: true, opacity: 0, depthWrite: false });
   const columns = Array.from({ length: 131 }, (_, i) => Math.min(3120, -120 + i * 25));
   columns.push(999.99, 1000, 1999.99, 2000);
   columns.sort((a, b) => a - b);
@@ -185,10 +213,34 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry) {
     const relief = 2.4 * Math.sin(x / 40 + row * 0.7) * Math.cos(row * 1.5) * (1 - Math.abs(across));
     return [x, FLOOR + relief, centerY(x) + across * (halfWidth(sectorAt(x)) + 1)];
   });
-  const floorMaterial = new THREE.MeshStandardMaterial({
-    color: 0x12322c, emissive: 0x05120e, roughness: 1, side: THREE.DoubleSide,
-  });
+  const floorMaterial = createCausticFloorMaterial();
   scene.add(new THREE.Mesh(sediment, floorMaterial));
+
+  // Sector 1 volumetric twilight sunbeam god-rays descending from surface
+  const godRayGeo = new THREE.ConeGeometry(28, 128, 20, 1, true);
+  const godRayMat = createVolumetricBeamMaterial(0x52f2df, 0.16);
+  for (let i = 0; i < 7; i += 1) {
+    const x = 130 + i * 130;
+    const z = centerY(x) + (i % 2 === 0 ? -24 : 26);
+    const ray = new THREE.Mesh(godRayGeo, godRayMat);
+    ray.position.set(x, 38, z);
+    ray.rotation.set(0.12 * (i % 2 ? 1 : -1), 0, -0.22);
+    scene.add(ray);
+  }
+
+  // Sector 1 bioluminescent lanternfish school (36 drifting creatures)
+  const fishGeo = new THREE.ConeGeometry(0.45, 2.2, 5);
+  fishGeo.rotateZ(-Math.PI / 2);
+  const fishMat = new THREE.MeshBasicMaterial({ color: 0x6efbe8, transparent: true, opacity: 0.86, toneMapped: false });
+  const lanternSchool = new THREE.InstancedMesh(fishGeo, fishMat, 36);
+  const fishSeeds = Array.from({ length: 36 }, (_, i) => ({
+    x: 110 + (i / 36) * 860,
+    zOff: (seed(i * 17 + 3) - 0.5) * 140,
+    y: -6 + seed(i * 29 + 5) * 24,
+    phase: seed(i * 41) * TAU,
+    speed: 0.9 + seed(i * 53) * 0.8,
+  }));
+  scene.add(lanternSchool);
 
   // Sector 1 biome props: bioluminescent twilight spore clusters
   const stalkGeo = new THREE.CylinderGeometry(0.35, 0.7, 7, 5);
@@ -246,7 +298,7 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry) {
     beacon.rotation.z = -0.14;
     pointLight(scene, color, 460, 95, [x - 14, 27, center]);
   }
-  return { wire, rock, floorMaterial, magmaFissures };
+  return { wire, rock, floorMaterial, godRayMat, lanternSchool, fishSeeds, magmaFissures };
 }
 
 function extraction(scene: THREE.Scene) {
@@ -290,14 +342,22 @@ function extraction(scene: THREE.Scene) {
   return { halo, innerIris };
 }
 
-function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry) {
+function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry, hullTex: ProceduralTextureSet) {
   const root = new THREE.Group();
   const hull = new THREE.Group();
   root.add(hull);
   scene.add(root);
-  const steel = new THREE.MeshStandardMaterial({ color: 0x1b3532, metalness: 0.65, roughness: 0.34, emissive: 0x163c33 });
-  const brass = new THREE.MeshStandardMaterial({ color: 0xb19158, metalness: 0.69, roughness: 0.38, emissive: 0x312513 });
-  const dome = new THREE.MeshStandardMaterial({ color: 0x268d7a, emissive: 0x5ef2d6, emissiveIntensity: 0.65, metalness: 0.18, roughness: 0.18 });
+  const steel = new THREE.MeshStandardMaterial({
+    color: 0x264844,
+    map: hullTex.map,
+    bumpMap: hullTex.bumpMap,
+    bumpScale: 0.85,
+    metalness: 0.72,
+    roughness: 0.3,
+    emissive: 0x11312a,
+  });
+  const brass = new THREE.MeshStandardMaterial({ color: 0xc9a362, metalness: 0.78, roughness: 0.32, emissive: 0x3a2a12 });
+  const dome = new THREE.MeshStandardMaterial({ color: 0x45d2bc, emissive: 0x74ffe8, emissiveIntensity: 0.85, metalness: 0.15, roughness: 0.12 });
   const box = new THREE.BoxGeometry(1, 1, 1);
   solid(hull, sphere, steel, [0, 0, 0], [12.3, 3.6, 4.9]);
   solid(hull, sphere, dome, [7.6, 0.7, 0], [4.9, 2.8, 3.25]);
@@ -309,23 +369,26 @@ function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
   solid(hull, box, brass, [-2.3, 5.75, 0], [0.3, 0.95, 0.3]);
   const strobe = glow(hull, sphere, MINT, 0.85, [-2.3, 6.35, 0]);
   strobe.scale.setScalar(0.42);
-  const beamShape = new THREE.ConeGeometry(30, 102, 24, 1, true);
+  const beamShape = new THREE.ConeGeometry(32, 118, 28, 1, true);
+  const beamMat = createVolumetricBeamMaterial(0x7efcf0, 0.24);
   const headlights: THREE.SpotLight[] = [];
-  const beams: GlowMesh[] = [];
+  const beams: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   for (const z of [-4.1, 4.1]) {
     solid(hull, sphere, steel, [-2.6, -0.55, z], [6.5, 1.35, 1.45]);
-    glow(hull, sphere, CYAN, 1, [3.25, -0.55, z]).scale.setScalar(0.66);
-    const source = new THREE.SpotLight(0xb5fff4, BASE_HEADLIGHT_INTENSITY, 280, 0.56, 0.65, 1.55);
+    glow(hull, sphere, CYAN, 1, [3.25, -0.55, z]).scale.setScalar(0.72);
+    const source = new THREE.SpotLight(0xc2fff6, BASE_HEADLIGHT_INTENSITY, 310, 0.56, 0.68, 1.45);
     source.position.set(8, -0.5, z);
-    source.target.position.set(165, -8, z * 2);
+    source.target.position.set(170, -8, z * 2);
     root.add(source, source.target);
     headlights.push(source);
-    const beam = glow(root, beamShape, 0x60d6c9, 0.055, [58, -2.9, z * 1.3]);
-    beam.material.side = THREE.DoubleSide;
+    const beam = new THREE.Mesh(beamShape, beamMat);
+    beam.position.set(66, -3.2, z * 1.3);
     beam.rotation.z = Math.PI / 2 - 0.048;
     beam.rotation.y = z * -0.007;
+    root.add(beam);
     beams.push(beam);
   }
+  pointLight(hull, 0x6efbe8, 55, 42, [8.5, 1.5, 0]);
   const rotor = new THREE.Group();
   rotor.position.x = -12.15;
   hull.add(rotor);
@@ -343,7 +406,7 @@ function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
     return b;
   });
   const aura = flatRing(root, ring, MINT, 0.53, [0, -4, 0]);
-  return { root, hull, strobe, rotor, exhaust, propBubbles, aura, headlights, beams };
+  return { root, hull, strobe, rotor, exhaust, propBubbles, aura, headlights, beams, beamMat };
 }
 
 function leviathan(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry) {
@@ -395,7 +458,10 @@ function leviathan(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
   const detection = flatRing(root, ring, RED, 0.75, [0, -4, 0]);
   detection.scale.setScalar(17);
   detection.visible = false;
-  return { root, jaw, tail, fin, lure, light, detection, skin, eyes };
+  const weakSpotHalo = glow(root, new THREE.TorusGeometry(9.5, 0.5, 8, 32), CYAN, 0.92, [4, 1.5, 0]);
+  weakSpotHalo.rotation.y = Math.PI / 2;
+  weakSpotHalo.visible = false;
+  return { root, jaw, tail, fin, lure, light, detection, weakSpotHalo, skin, eyes };
 }
 
 function createPhantomSilhouette(scene: THREE.Scene) {
@@ -423,11 +489,14 @@ interface MineVisual { root: THREE.Group; led: GlowMesh; detection: GlowMesh }
 interface VentVisual { root: THREE.Group; cap: GlowMesh; light: THREE.PointLight; bubbles: GlowMesh[] }
 interface PlumeVisual { root: THREE.Group; vapour: GlowMesh[]; floorRing: GlowMesh }
 interface SalvageVisual { root: THREE.Group; crate: THREE.Group; light: THREE.PointLight; beacon: GlowMesh }
+interface CurrentVisual { root: THREE.Group; streaks: GlowMesh[]; radius: number; pushY: number }
+interface GateVisual { root: THREE.Group; curtain: THREE.Mesh<THREE.BufferGeometry, ListeningGateMaterial>; mat: ListeningGateMaterial; lamps: GlowMesh[]; light: THREE.PointLight }
+interface CacheVisual { root: THREE.Group; crystal: THREE.Mesh; rings: [GlowMesh, GlowMesh]; light: THREE.PointLight }
 interface TorpedoVisual { root: THREE.Group; wake: GlowMesh }
 interface FlareVisual { root: THREE.Group; core: GlowMesh; halo: GlowMesh; light: THREE.PointLight }
 interface ExplosionVisual { root: THREE.Group; ring: GlowMesh; core: GlowMesh; shards: GlowMesh[]; dirs: XYZ[] }
 
-function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry) {
+function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry, basalt: ProceduralTextureSet, hullTex: ProceduralTextureSet) {
   const layout = createWorldFeatures();
   const mines = new Map<string, MineVisual>();
   const vents = new Map<string, VentVisual>();
@@ -502,7 +571,119 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     const light = pointLight(root, GOLD, 160, 72, [0, 4, 0]);
     salvagePods.set(pod.id, { root, crate, light, beacon });
   }
-  return { mines, vents, plumes, salvagePods };
+  // Phase L: 10 sculpted 3D interior Rock Pillars, Arches & Sunken Wrecks
+  const pillarRockMat = new THREE.MeshStandardMaterial({
+    color: 0x203a38,
+    emissive: 0x091a1c,
+    map: basalt.map,
+    bumpMap: basalt.bumpMap,
+    bumpScale: 2.8,
+    roughness: 0.88,
+    metalness: 0.08,
+  });
+  const wreckHullMat = new THREE.MeshStandardMaterial({
+    color: 0x453226,
+    emissive: 0x1a0e07,
+    map: hullTex.map,
+    bumpMap: hullTex.bumpMap,
+    bumpScale: 1.4,
+    metalness: 0.72,
+    roughness: 0.56,
+  });
+  for (const pillar of layout.rockPillars) {
+    const root = rootFor(pillar);
+    if (pillar.kind === 'SPIRE') {
+      const h = 76;
+      const body = solid(root, new THREE.CylinderGeometry(pillar.radius * 0.52, pillar.radius * 1.04, h, 9, 3), pillarRockMat, [0, FLOOR + h * 0.5 - 2, 0]);
+      body.rotation.y = seed(pillar.x) * TAU;
+      const cap = solid(root, new THREE.DodecahedronGeometry(pillar.radius * 0.62, 0), pillarRockMat, [0, FLOOR + h - 4, 0]);
+      cap.scale.set(1, 1.35, 1);
+      // Bioluminescent mineral vein rings on spire
+      const vein = glow(root, new THREE.TorusGeometry(pillar.radius * 0.74, 0.42, 6, 18), pillar.x > 2000 ? RED : CYAN, 0.72, [0, -2, 0]);
+      vein.rotation.x = Math.PI / 2;
+    } else if (pillar.kind === 'ARCH') {
+      const span = pillar.radius * 2.4;
+      const curve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, FLOOR - 2, -span),
+        new THREE.Vector3(2, 16, -span * 0.65),
+        new THREE.Vector3(-2, 30, 0),
+        new THREE.Vector3(2, 16, span * 0.65),
+        new THREE.Vector3(0, FLOOR - 2, span),
+      ]);
+      solid(root, new THREE.TubeGeometry(curve, 18, 6.2, 7, false), pillarRockMat);
+      glow(root, sphere, CYAN, 0.75, [0, 25, 0]).scale.setScalar(1.8);
+    } else {
+      // WRECK_HULL: tilted sunken steel freighter bow & ribs
+      const hullBox = solid(root, new THREE.BoxGeometry(pillar.radius * 1.75, 28, pillar.radius * 1.25), wreckHullMat, [0, FLOOR + 13, 0]);
+      hullBox.rotation.set(0.18, seed(pillar.x) * 0.9 - 0.45, -0.22);
+      const mast = solid(root, new THREE.CylinderGeometry(0.9, 1.5, 42, 6), wreckHullMat, [4, FLOOR + 24, 0]);
+      mast.rotation.z = -0.35;
+      glow(root, sphere, AMBER, 0.92, [10, FLOOR + 41, 0]).scale.setScalar(1.1);
+    }
+  }
+
+  // Phase L: 3 Hydrothermal Cross-Current animated luminous streams
+  const currents: CurrentVisual[] = [];
+  const streakGeo = new THREE.BoxGeometry(1.4, 0.5, 16);
+  for (const cur of layout.currents) {
+    const root = rootFor(cur);
+    const streaks = Array.from({ length: 10 }, () => glow(root, streakGeo, 0x5ceeff, 0.52));
+    currents.push({ root, streaks, radius: cur.radius, pushY: cur.pushY });
+  }
+
+  // Phase K: 3 Towering 3D Abyssal Listening Gates (x = 760, 1740, 2680)
+  const gates = new Map<string, GateVisual>();
+  const pylonMat = new THREE.MeshStandardMaterial({
+    color: 0x263f3d,
+    map: hullTex.map,
+    bumpMap: hullTex.bumpMap,
+    bumpScale: 1.0,
+    metalness: 0.78,
+    roughness: 0.34,
+    emissive: 0x0c1e1d,
+  });
+  for (const gx of [760, 1740, 2680]) {
+    const hw = halfWidth(sectorAt(gx));
+    const root = new THREE.Group();
+    root.position.set(gx, 0, centerY(gx));
+    scene.add(root);
+    const lamps: GlowMesh[] = [];
+    for (const side of [-1, 1]) {
+      const z = side * (hw - 8);
+      solid(root, new THREE.CylinderGeometry(4.2, 6.4, 68, 8), pylonMat, [0, 8, z]);
+      const lamp = glow(root, sphere, RED, 0.95, [-3.8, 10, z - side * 3.5]);
+      lamp.scale.setScalar(2.4);
+      lamps.push(lamp);
+    }
+    const mat = createListeningGateMaterial();
+    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(hw * 2 - 12, 56), mat);
+    curtain.rotation.y = Math.PI / 2;
+    curtain.position.y = 4;
+    root.add(curtain);
+    const light = pointLight(root, RED, 520, 130, [-14, 6, 0]);
+    gates.set(`gate-${gx}`, { root, curtain, mat, lamps, light });
+  }
+
+  // Phase K: 3 Crystalline Voice Resonance Caches (x = 580, 1490, 2320)
+  const caches = new Map<string, CacheVisual>();
+  const crystalMat = new THREE.MeshStandardMaterial({
+    color: 0xc97cff,
+    emissive: 0xa04dff,
+    emissiveIntensity: 0.95,
+    metalness: 0.25,
+    roughness: 0.12,
+  });
+  for (const [cx, offset] of [[580, -36], [1490, 42], [2320, -28]] as const) {
+    const root = rootFor({ x: cx, y: centerY(cx) + offset });
+    const crystal = solid(root, new THREE.OctahedronGeometry(4.8, 0), crystalMat, [0, 2, 0]);
+    const r1 = glow(root, new THREE.TorusGeometry(8.2, 0.32, 6, 28), 0xe2a8ff, 0.78, [0, 2, 0]);
+    const r2 = glow(root, new THREE.TorusGeometry(11.4, 0.24, 6, 28), AMBER, 0.65, [0, 2, 0]);
+    r2.rotation.x = Math.PI / 2;
+    const light = pointLight(root, 0xc97cff, 260, 88, [0, 4, 0]);
+    caches.set(`cache-${cx}`, { root, crystal, rings: [r1, r2], light });
+  }
+
+  return { mines, vents, plumes, salvagePods, currents, gates, caches };
 }
 
 function createCombatPools(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry) {
@@ -589,6 +770,12 @@ function wrap(value: number, span: number, origin: number) {
 
 export class AbyssalScene {
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly composer: EffectComposer;
+  private readonly bloomPass: UnrealBloomPass;
+  private readonly bloomGov = new BloomPerformanceGovernor();
+  private readonly basaltTextures: ProceduralTextureSet;
+  private readonly hullTextures: ProceduralTextureSet;
+  private readonly dummyObj = new THREE.Object3D();
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(62, 1, 0.35, 1600);
   private readonly cameraTarget = new THREE.Vector3();
@@ -626,27 +813,38 @@ export class AbyssalScene {
       this.renderer.toneMappingExposure = 1.15;
       this.scene.background = this.bgColor;
       this.scene.fog = this.fog;
-      this.hemi = new THREE.HemisphereLight(BIOMES[1].ambientSkyHex, BIOMES[1].ambientGroundHex, 1.15);
+      this.hemi = new THREE.HemisphereLight(BIOMES[1].ambientSkyHex, BIOMES[1].ambientGroundHex, 1.65);
       this.scene.add(this.hemi);
-      const fill = new THREE.DirectionalLight(0x50b8a8, 0.35);
-      fill.position.set(-24, 64, 21);
+      const fill = new THREE.DirectionalLight(0x74e8d8, 0.95);
+      fill.position.set(-24, 68, 26);
       this.scene.add(fill);
+      const rim = new THREE.DirectionalLight(0x286884, 0.42);
+      rim.position.set(40, 28, -45);
+      this.scene.add(rim);
       const sphere = new THREE.SphereGeometry(1, 24, 14);
       const ring = new THREE.TorusGeometry(1, 0.014, 6, 48);
-      this.trenchParts = trench(this.scene, sphere);
+      this.basaltTextures = createBasaltTextureSet();
+      this.hullTextures = createHullMetalTextureSet();
+      this.trenchParts = trench(this.scene, sphere, this.basaltTextures);
       this.airlock = extraction(this.scene);
-      this.sub = submarine(this.scene, sphere, ring);
+      this.sub = submarine(this.scene, sphere, ring, this.hullTextures);
       this.predator = leviathan(this.scene, sphere, ring);
       this.phantom = createPhantomSilhouette(this.scene);
-      this.features = worldObjects(this.scene, sphere, ring);
+      this.features = worldObjects(this.scene, sphere, ring, this.basaltTextures, this.hullTextures);
+      this.composer = new EffectComposer(this.renderer);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width), Math.max(1, height)), 0.34, 0.32, 0.88);
+      this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
       this.combat = createCombatPools(this.scene, sphere, ring);
       this.snow = particles(this.scene);
       this.pulse = new THREE.Group();
       this.pulse.visible = false;
       this.scene.add(this.pulse);
       this.pulseRing = flatRing(this.pulse, new THREE.TorusGeometry(1, 0.004, 6, 64), MINT, 0.68, [0, -3, 0]);
-      this.pulseShell = glow(this.pulse, new THREE.SphereGeometry(1, 24, 14), MINT, 0.17);
-      this.pulseShell.material.wireframe = true;
+      this.pulseShell = glow(this.pulse, new THREE.TorusGeometry(1, 0.012, 8, 64), CYAN, 0.42);
+      this.pulseShell.rotation.x = -Math.PI / 2;
+      this.pulseShell.position.y = 1.5;
       this.echo = new THREE.Group();
       this.echo.visible = false;
       this.scene.add(this.echo);
@@ -664,6 +862,9 @@ export class AbyssalScene {
     this.pixelRatio = Number.isFinite(dpr) ? clamp(dpr, 0.5, 2) : 1;
     if (this.renderer.getPixelRatio() !== this.pixelRatio) this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
+    this.composer?.setPixelRatio(this.pixelRatio);
+    this.composer?.setSize(width, height);
+    this.bloomPass?.resolution.set(width, height);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
   }
@@ -696,7 +897,25 @@ export class AbyssalScene {
     this.trenchParts.rock.color.setHex(biome.rockHex);
     this.trenchParts.rock.emissive.setHex(biome.rockEmissiveHex);
     this.trenchParts.wire.color.setHex(biome.wireHex);
-    this.trenchParts.wire.opacity = lerp(0.04, 0.68, scan);
+    this.trenchParts.wire.opacity = scan > 0.01 ? lerp(0, 0.16, scan) : 0;
+    this.trenchParts.floorMaterial.uniforms.uTime.value = t;
+    this.trenchParts.floorMaterial.uniforms.uSectorMix.value = clamp(dive.player.x / 1000, 0, 2);
+    this.trenchParts.floorMaterial.uniforms.uFogColor.value.setHex(biome.fogHex);
+    this.trenchParts.floorMaterial.uniforms.uFogDensity.value = this.fog.density;
+    this.trenchParts.floorMaterial.uniforms.uSubPos.value.set(dive.player.x, 0, dive.player.y);
+    this.trenchParts.floorMaterial.uniforms.uScanStrength.value = scan;
+    this.trenchParts.godRayMat.uniforms.uTime.value = t;
+    this.trenchParts.fishSeeds.forEach((f, idx) => {
+      const fx = f.x + Math.sin(t * 0.35 * f.speed + f.phase) * 14;
+      const fz = centerY(fx) + f.zOff + Math.cos(t * 0.55 * f.speed + f.phase) * 12;
+      const fy = f.y + Math.sin(t * 1.4 + f.phase) * 2.4;
+      this.dummyObj.position.set(fx, fy, fz);
+      this.dummyObj.rotation.set(0, Math.sin(t * 0.7 + f.phase) * 0.5, Math.sin(t * 3 + f.phase) * 0.14);
+      this.dummyObj.scale.setScalar(0.85 + 0.25 * Math.sin(t * 2 + idx));
+      this.dummyObj.updateMatrix();
+      this.trenchParts.lanternSchool.setMatrixAt(idx, this.dummyObj.matrix);
+    });
+    this.trenchParts.lanternSchool.instanceMatrix.needsUpdate = true;
     for (let i = 0; i < this.trenchParts.magmaFissures.length; i += 1) {
       this.trenchParts.magmaFissures[i]!.material.opacity = 0.5 + 0.3 * Math.sin(t * 2.8 + i);
     }
@@ -711,15 +930,19 @@ export class AbyssalScene {
     this.updatePhantom(dive.player, scare?.silhouetteProgress ?? null);
     this.updateSnow(dive.player, t);
 
+    const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
     if (progress !== null) {
       if (this.pingEnd !== dive.pingUntilMs || restart) this.pulse.position.copy(this.sub.root.position);
       this.pingEnd = dive.pingUntilMs;
-      const range = reducedMotion ? 170 : lerp(15, 380, progress);
+      const maxRange = deepEchoActive ? 620 : 380;
+      const range = reducedMotion ? 170 : lerp(15, maxRange, progress);
+      this.pulseRing.material.color.setHex(deepEchoActive ? CYAN : MINT);
+      this.pulseShell.material.color.setHex(deepEchoActive ? CYAN : MINT);
       this.pulseRing.scale.setScalar(range);
       this.pulseShell.scale.setScalar(range);
       this.pulseRing.material.opacity = (0.67 - 0.58 * progress) * (reducedMotion ? 0.62 : 1);
       this.pulseShell.visible = !reducedMotion;
-      this.pulseShell.material.opacity = 0.14 * scan;
+      this.pulseShell.material.opacity = 0.34 * scan;
     } else this.pingEnd = 0;
     this.pulse.visible = progress !== null;
 
@@ -757,7 +980,12 @@ export class AbyssalScene {
     this.camera.position.lerp(this.nextPosition, damping);
     this.cameraTarget.lerp(this.nextTarget, damping);
     this.camera.lookAt(this.cameraTarget);
-    this.renderer.render(this.scene, this.camera);
+    if (dt > 0) this.bloomGov.recordFrameMs(dt * 1000);
+    if (this.bloomGov.shouldUseBloom(reducedMotion)) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
   }
 
   private updateSubmarine(
@@ -768,10 +996,12 @@ export class AbyssalScene {
     reduced: boolean,
     brownoutFactor: number,
   ) {
-    const { root, hull, rotor, aura, exhaust, propBubbles, strobe, headlights, beams } = this.sub;
-    root.position.set(...toWorldPosition(dive.player));
-    hull.rotation.x = lerp(hull.rotation.x, reduced ? 0 : clamp(dive.velocity.y / MOVE_PER_SECOND, -1, 1) * -0.38, damping);
-    hull.rotation.z = lerp(hull.rotation.z, reduced ? 0 : clamp(dive.velocity.x / MOVE_PER_SECOND, -1, 1) * 0.075, damping);
+    const { root, hull, rotor, aura, exhaust, propBubbles, strobe, headlights, beamMat } = this.sub;
+    const breathElevation = reduced ? 0 : dive.depthTrim * 3.8;
+    root.position.set(...toWorldPosition(dive.player, breathElevation));
+    hull.rotation.x = lerp(hull.rotation.x, reduced ? 0 : -dive.bankRad, damping);
+    hull.rotation.y = lerp(hull.rotation.y, reduced ? 0 : -dive.headingRad * 0.45, damping);
+    hull.rotation.z = lerp(hull.rotation.z, reduced ? 0 : dive.depthTrim * 0.14 + clamp(dive.velocity.x / MOVE_PER_SECOND, -1, 1) * 0.06, damping);
     const speed = Math.hypot(dive.velocity.x, dive.velocity.y);
     rotor.rotation.x = reduced ? 0 : (rotor.rotation.x + dt * (3 + speed * 0.25 + (dive.boosting ? 18 : 0))) % TAU;
     strobe.material.opacity = 0.44 + 0.48 * (0.5 + Math.sin(t * 4.7) * 0.5);
@@ -781,7 +1011,9 @@ export class AbyssalScene {
 
     const scaledIntensity = headlightIntensity(BASE_HEADLIGHT_INTENSITY, brownoutFactor);
     for (const light of headlights) light.intensity = scaledIntensity;
-    for (const beam of beams) beam.material.opacity = 0.055 * clamp(brownoutFactor, 0.15, 1);
+    beamMat.uniforms.uTime.value = t;
+    beamMat.uniforms.uOpacity.value = 0.18 * clamp(brownoutFactor, 0.15, 1);
+    beamMat.uniforms.uColor.value.setHex(dive.silentBallastActive ? 0x52ffcf : 0x7efcf0);
 
     const speedNorm = clamp(speed / MOVE_PER_SECOND, 0, 1.65);
     propBubbles.forEach((b, i) => {
@@ -801,7 +1033,7 @@ export class AbyssalScene {
 
   private updatePredator(dive: ConsoleFrame['dive'], t: number, damping: number, scan: number, snap: boolean) {
     const p = dive.predator;
-    const { root, jaw, tail, fin, light, lure, detection, skin, eyes } = this.predator;
+    const { root, jaw, tail, fin, light, lure, detection, skin, eyes , weakSpotHalo } = this.predator;
     let dx = p.x - root.position.x;
     let dz = p.y - root.position.z;
     const target = p.state === 'HUNT' ? dive.player : p.target;
@@ -838,6 +1070,12 @@ export class AbyssalScene {
     light.intensity = hunt ? 22 + 7 * Math.sin(t * 11) : investigate ? 10 : 2.6;
     detection.visible = scan > 0;
     detection.material.opacity = scan * 0.77;
+    const deepEcho = dive.deepEchoUntilMs > dive.elapsedMs;
+    weakSpotHalo.visible = deepEcho;
+    if (deepEcho) {
+      weakSpotHalo.rotation.x = t * 2.6;
+      weakSpotHalo.scale.setScalar(1 + 0.14 * Math.sin(t * 9));
+    }
   }
 
   private updateFeatures(dive: ConsoleFrame['dive'], t: number, scan: number) {
@@ -888,6 +1126,41 @@ export class AbyssalScene {
       visual.crate.rotation.y = t * 1.15;
       visual.beacon.material.opacity = 0.62 + 0.36 * Math.sin(t * 5.2);
       visual.light.intensity = 135 + 45 * Math.sin(t * 5.2);
+    }
+    for (const cur of this.features.currents) {
+      const dir = Math.sign(cur.pushY) || 1;
+      cur.streaks.forEach((streak, i) => {
+        const phase = (t * 0.9 + i / cur.streaks.length) % 1;
+        const xOff = (seed(i * 19 + cur.radius) - 0.5) * cur.radius * 1.1;
+        const yOff = -10 + seed(i * 31 + 7) * 24;
+        const zOff = (phase - 0.5) * cur.radius * 1.65 * dir;
+        streak.position.set(xOff, yOff, zOff);
+        streak.material.opacity = Math.sin(phase * Math.PI) * 0.56;
+      });
+    }
+    for (const gate of dive.listeningGates) {
+      const visual = this.features.gates.get(gate.id);
+      if (!visual) continue;
+      visual.mat.uniforms.uTime.value = t;
+      visual.mat.uniforms.uSync.value = gate.syncProgress;
+      visual.mat.uniforms.uUnlocked.value = gate.unlocked ? 1 : 0;
+      visual.curtain.position.y = gate.unlocked ? 38 : 4;
+      const col = gate.unlocked ? MINT : gate.syncProgress > 0.3 ? AMBER : RED;
+      for (const lamp of visual.lamps) lamp.material.color.setHex(col);
+      visual.light.color.setHex(col);
+      visual.light.intensity = gate.unlocked ? 180 : 540 + 120 * Math.sin(t * 5);
+    }
+    for (const cache of dive.resonanceCaches) {
+      const visual = this.features.caches.get(cache.id);
+      if (!visual) continue;
+      visual.root.visible = !cache.unlocked;
+      if (cache.unlocked) continue;
+      visual.crystal.rotation.y = t * 1.4;
+      visual.crystal.rotation.x = Math.sin(t * 1.1) * 0.3;
+      visual.crystal.position.y = 2 + Math.sin(t * 2.4 + cache.x) * 1.6;
+      visual.rings[0].rotation.z = t * 1.2;
+      visual.rings[1].rotation.y = -t * 1.5;
+      visual.light.intensity = 240 + 70 * Math.sin(t * 4.2);
     }
   }
 
@@ -968,6 +1241,9 @@ export class AbyssalScene {
     geometries.forEach((geometry) => geometry.dispose());
     materials.forEach((material) => material.dispose());
     this.snow?.texture.dispose();
+    this.basaltTextures?.dispose();
+    this.hullTextures?.dispose();
+    this.composer?.dispose();
     this.scene.clear();
     this.renderer.dispose();
   }
