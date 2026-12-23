@@ -1,4 +1,5 @@
 import type { DiveOutcome, PredatorState } from '../shared/contracts';
+import { AbyssalMusic } from './abyssalMusic';
 import type { AudioContextLike } from './starterAudio';
 
 export interface HydrophoneUpdate {
@@ -10,6 +11,9 @@ export interface HydrophoneUpdate {
   predatorDist: number;
   active: boolean;
 }
+
+export type KeyClickKind = 'switch' | 'steer' | 'boost' | 'error';
+export type ScareStingerType = 'ambush' | 'silhouette' | 'brownout';
 
 type GainNodeLike = ReturnType<AudioContextLike['createGain']>;
 type FilterNodeLike = ReturnType<AudioContextLike['createBiquadFilter']>;
@@ -42,6 +46,7 @@ interface AudioGraph {
   bed: GainNodeLike;
   filter: FilterNodeLike;
   oscillator: OscillatorLike;
+  music: AbyssalMusic | null;
 }
 
 const RAMP = 0.018;
@@ -54,6 +59,12 @@ const CLICK_MODES = {
   PATROL: { minMs: 1100, maxMs: 1800, range: 340, scale: 340, peak: 0.012 },
   RETREAT: { minMs: 950, maxMs: 950, range: 300, scale: 300, peak: 0.009 },
 } satisfies Record<PredatorState, { minMs: number; maxMs: number; range: number; scale: number; peak: number }>;
+
+const SCARE_DUCK_MS: Record<ScareStingerType, number> = {
+  ambush: 1100,
+  silhouette: 850,
+  brownout: 700,
+};
 
 function hold(parameter: AudioParamLike, at: number) {
   if (parameter.cancelAndHoldAtTime) parameter.cancelAndHoldAtTime(at);
@@ -72,7 +83,7 @@ function makeFilter(context: AudioContextLike, { type, hz, q }: FilterSpec, at: 
   return filter;
 }
 
-function createGraph(context: AudioContextLike, active: boolean): AudioGraph {
+function createGraph(context: AudioContextLike, active: boolean, withMusic: boolean): AudioGraph {
   const at = context.currentTime;
   const master = context.createGain();
   const bed = context.createGain();
@@ -87,11 +98,14 @@ function createGraph(context: AudioContextLike, active: boolean): AudioGraph {
   oscillator.frequency.setValueAtTime(54, at);
   oscillator.connect(filter);
   oscillator.start(at);
-  return { context, master, bed, filter, oscillator };
+  const music = withMusic ? new AbyssalMusic(context, master) : null;
+  return { context, master, bed, filter, oscillator, music };
 }
 
 export class HydrophoneAudio {
   private muted = true;
+  private userExplicitMute = false;
+  private musicMuted = false;
   private active = false;
   private audible = false;
   private disposed = false;
@@ -105,13 +119,31 @@ export class HydrophoneAudio {
 
   isMuted(): boolean { return this.muted; }
 
+  isMusicMuted(): boolean { return this.musicMuted; }
+
+  setMusicMuted(muted: boolean): void {
+    if (this.disposed) return;
+    this.musicMuted = muted;
+    if (!this.graph) return;
+    if (!muted && !this.graph.music) {
+      this.graph.music = new AbyssalMusic(this.graph.context, this.graph.master);
+    }
+    this.graph.music?.setMusicEnabled(!muted);
+  }
+
+  unlockOnGesture(): void {
+    if (this.disposed || this.userExplicitMute || !this.muted) return;
+    this.setMuted(false);
+  }
+
   setMuted(muted: boolean): void {
     if (this.disposed) return;
+    this.userExplicitMute = muted;
     if (!muted && this.graph === null) {
       let context: AudioContextLike | undefined;
       try {
         context = this.factory();
-        this.graph = createGraph(context, this.active);
+        this.graph = createGraph(context, this.active, !this.musicMuted);
       } catch {
         if (context && context.state !== 'closed') void context.close().catch(() => {});
         return;
@@ -129,8 +161,13 @@ export class HydrophoneAudio {
     this.active = active;
     this.syncGain();
     const graph = this.runningGraph();
-    if (!this.audible || !graph || !Number.isFinite(nowMs)) return;
+    if (!this.audible || !graph || !Number.isFinite(nowMs)) {
+      graph?.music?.update({ nowMs, sector, predatorState, predatorDist, deltaBpm, active: false });
+      return;
+    }
     const at = graph.context.currentTime;
+
+    graph.music?.update({ nowMs, sector, predatorState, predatorDist, deltaBpm, active: true });
 
     if (pulseBpm === null || !Number.isFinite(pulseBpm)) this.lastBeat = -Infinity;
     else if (nowMs - this.lastBeat >= 60_000 / Math.max(40, Math.min(160, pulseBpm))) {
@@ -203,6 +240,138 @@ export class HydrophoneAudio {
     }
   }
 
+  playKeyClick(kind: KeyClickKind): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    if (kind === 'switch') {
+      this.play(graph, at, {
+        from: 1420, to: 760, seconds: 0.024, peak: 0.032, attack: 0.002, wave: 'triangle',
+        filter: { type: 'bandpass', hz: 1400, q: 2.4 },
+      });
+      this.play(graph, at, { from: 420, to: 210, seconds: 0.028, peak: 0.018, attack: 0.003, delay: 0.008 });
+    } else if (kind === 'steer') {
+      this.play(graph, at, {
+        from: 520, to: 260, seconds: 0.028, peak: 0.02, attack: 0.003, wave: 'triangle',
+        filter: { type: 'bandpass', hz: 480, q: 2.0 },
+      });
+    } else if (kind === 'boost') {
+      this.play(graph, at, {
+        from: 340, to: 145, seconds: 0.065, peak: 0.044, attack: 0.004, wave: 'sawtooth',
+        filter: { type: 'bandpass', hz: 310, q: 1.8 },
+      });
+      this.play(graph, at, { from: 86, to: 52, seconds: 0.095, peak: 0.04, attack: 0.008, delay: 0.01, wave: 'triangle' });
+    } else {
+      const filter: FilterSpec = { type: 'lowpass', hz: 420 };
+      this.play(graph, at, { from: 220, to: 165, seconds: 0.075, peak: 0.034, attack: 0.004, wave: 'square', filter });
+      this.play(graph, at, { from: 190, to: 140, seconds: 0.08, peak: 0.026, attack: 0.004, delay: 0.07, wave: 'square', filter });
+    }
+  }
+
+  playThrusterPulse(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    this.play(graph, at, {
+      from: 96, to: 58, seconds: 0.14, peak: 0.042, attack: 0.016, wave: 'triangle',
+      filter: { type: 'lowpass', hz: 210 },
+    });
+    this.play(graph, at, {
+      from: 240, to: 160, seconds: 0.12, peak: 0.018, attack: 0.012, delay: 0.015, wave: 'sawtooth',
+      filter: { type: 'bandpass', hz: 220, q: 1.6 },
+    });
+  }
+
+  playTorpedoLaunch(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    this.play(graph, at, {
+      from: 1280, to: 420, seconds: 0.13, peak: 0.055, attack: 0.006, wave: 'sawtooth',
+      filter: { type: 'bandpass', hz: 920, q: 1.6 },
+    });
+    this.play(graph, at, { from: 115, to: 42, seconds: 0.16, peak: 0.095, attack: 0.006, wave: 'triangle' });
+    this.play(graph, at, {
+      from: 640, to: 260, seconds: 0.38, peak: 0.042, attack: 0.018, delay: 0.045, wave: 'sine',
+      filter: { type: 'lowpass', hz: 760 },
+    });
+  }
+
+  playExplosion(intensity = 1): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    const scale = Math.max(0.3, Math.min(1.5, Number.isFinite(intensity) ? intensity : 1));
+    this.play(graph, at, { from: 98, to: 24, seconds: 0.54, peak: 0.15 * scale, attack: 0.007, wave: 'triangle' });
+    this.play(graph, at, {
+      from: 380, to: 72, seconds: 0.36, peak: 0.095 * scale, attack: 0.005, delay: 0.012, wave: 'sawtooth',
+      filter: { type: 'bandpass', hz: 260, q: 1.3 },
+    });
+    this.play(graph, at, {
+      from: 165, to: 48, seconds: 0.42, peak: 0.048 * scale, attack: 0.024, delay: 0.16, wave: 'triangle',
+      filter: { type: 'lowpass', hz: 220 },
+    });
+  }
+
+  playFlareDeploy(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    this.play(graph, at, {
+      from: 680, to: 210, seconds: 0.045, peak: 0.052, attack: 0.003, wave: 'triangle',
+      filter: { type: 'bandpass', hz: 620, q: 2.0 },
+    });
+    const sizzle: FilterSpec = { type: 'highpass', hz: 1600 };
+    this.play(graph, at, { from: 2450, to: 1750, seconds: 0.34, peak: 0.026, attack: 0.014, delay: 0.03, wave: 'sawtooth', filter: sizzle });
+    this.play(graph, at, { from: 3100, to: 2300, seconds: 0.28, peak: 0.018, attack: 0.018, delay: 0.05, wave: 'sawtooth', filter: sizzle });
+  }
+
+  playSalvagePickup(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    for (const [i, hz] of [587.33, 880, 1174.66].entries()) {
+      this.play(graph, at, {
+        from: hz, to: hz * 1.01, seconds: 0.28, peak: i === 2 ? 0.028 : 0.042,
+        attack: 0.01, delay: i * 0.082, wave: i === 0 ? 'triangle' : 'sine',
+      });
+    }
+  }
+
+  playScareStinger(type: ScareStingerType): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    graph.music?.duckForScare(SCARE_DUCK_MS[type]);
+    if (type === 'ambush') {
+      this.play(graph, at, {
+        from: 1180, to: 1720, seconds: 0.42, peak: 0.068, attack: 0.012, wave: 'sawtooth',
+        filter: { type: 'bandpass', hz: 1450, q: 3.2 },
+      });
+      this.play(graph, at, {
+        from: 835, to: 1240, seconds: 0.46, peak: 0.052, attack: 0.016, delay: 0.02, wave: 'sawtooth',
+        filter: { type: 'bandpass', hz: 1080, q: 2.8 },
+      });
+      this.play(graph, at, { from: 86, to: 26, seconds: 0.52, peak: 0.14, attack: 0.008, wave: 'triangle' });
+    } else if (type === 'silhouette') {
+      this.play(graph, at, { from: 68, to: 22, seconds: 0.78, peak: 0.12, attack: 0.04, wave: 'sine' });
+      this.play(graph, at, {
+        from: 310, to: 215, seconds: 0.62, peak: 0.044, attack: 0.06, delay: 0.09, wave: 'sawtooth',
+        filter: { type: 'bandpass', hz: 290, q: 4.0 },
+      });
+    } else {
+      this.play(graph, at, {
+        from: 120, to: 54, seconds: 0.16, peak: 0.064, attack: 0.006, wave: 'square',
+        filter: { type: 'bandpass', hz: 180, q: 2.2 },
+      });
+      this.play(graph, at, {
+        from: 980, to: 240, seconds: 0.032, peak: 0.048, attack: 0.002, delay: 0.018, wave: 'sawtooth',
+        filter: { type: 'bandpass', hz: 740, q: 1.9 },
+      });
+      this.play(graph, at, { from: 55, to: 60, seconds: 0.34, peak: 0.04, attack: 0.05, delay: 0.24, wave: 'triangle' });
+    }
+  }
+
   triggerOutcome(outcome: DiveOutcome): void {
     const graph = this.runningGraph();
     if (!graph || outcome === 'ABORTED') return;
@@ -237,6 +406,7 @@ export class HydrophoneAudio {
     const graph = this.graph;
     this.graph = null;
     if (!graph) return;
+    graph.music?.dispose();
     stop(graph.oscillator);
     for (const node of [graph.oscillator, graph.filter, graph.bed, graph.master]) node.disconnect();
     if (graph.context.state !== 'closed') void graph.context.close().catch(() => {});

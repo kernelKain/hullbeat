@@ -28,7 +28,7 @@ class FakeOscillator extends FakeNode {
   onended: ((event: Event) => void) | null = null;
 }
 
-function setup(state: AudioContextState = 'running') {
+function setup(state: AudioContextState = 'running', musicMuted = true) {
   const gains: FakeGain[] = [];
   const filters: FakeFilter[] = [];
   const oscillators: FakeOscillator[] = [];
@@ -44,6 +44,7 @@ function setup(state: AudioContextState = 'running') {
   } satisfies AudioContextLike;
   const factory = vi.fn(() => context);
   const audio = new HydrophoneAudio(factory);
+  if (musicMuted) audio.setMusicMuted(true);
   const update = (nowMs: number, overrides: Partial<HydrophoneUpdate> = {}) => {
     context.currentTime = 2 + nowMs / 1000;
     audio.update({
@@ -313,5 +314,124 @@ describe('HydrophoneAudio', () => {
     expect(oscillators[0]?.stop).toHaveBeenCalledTimes(1);
     expect(oscillators[4]?.stop).toHaveBeenCalledTimes(2);
     for (const node of [...gains, ...filters, ...oscillators]) expect(node.disconnect).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('HydrophoneAudio Phase E — Foley, Combat SFX, Scare Stingers & Music', () => {
+  it.each([
+    ['switch', 1420],
+    ['steer', 520],
+    ['boost', 340],
+    ['error', 220],
+  ] as const)('plays crisp tactile key click foley for %s and releases nodes', (kind, expectedHz) => {
+    const { audio, update, frequencies, checkEnded } = setup();
+    audio.setMuted(false);
+    update(0);
+    audio.playKeyClick(kind);
+    expect(frequencies()[0]).toBe(expectedHz);
+    checkEnded();
+  });
+
+  it('plays thruster pulse, torpedo launch, explosion, flare deploy, and salvage pickup cues', () => {
+    const { audio, update, frequencies, checkEnded } = setup();
+    audio.setMuted(false);
+    update(0);
+
+    audio.playThrusterPulse();
+    const afterThruster = frequencies().length;
+    expect(afterThruster).toBeGreaterThanOrEqual(1);
+
+    audio.playTorpedoLaunch();
+    const afterTorpedo = frequencies().length;
+    expect(afterTorpedo).toBeGreaterThan(afterThruster);
+
+    audio.playExplosion(1.2);
+    const afterExplosion = frequencies().length;
+    expect(afterExplosion).toBeGreaterThan(afterTorpedo);
+
+    audio.playFlareDeploy();
+    const afterFlare = frequencies().length;
+    expect(afterFlare).toBeGreaterThan(afterExplosion);
+
+    audio.playSalvagePickup();
+    expect(frequencies().length).toBeGreaterThan(afterFlare);
+    checkEnded();
+  });
+
+  it.each(['ambush', 'silhouette', 'brownout'] as const)('plays %s scare stinger, ducks music, and releases nodes', (type) => {
+    const { audio, update, oscillators, gains } = setup('running', false);
+    audio.setMuted(false);
+    update(100, { active: true });
+    const before = oscillators.length;
+    audio.playScareStinger(type);
+    expect(oscillators.length).toBeGreaterThan(before);
+    // Music bus (gains[2]) is ducked to 0 for the scare stinger
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(0);
+    for (const osc of oscillators.slice(before)) {
+      expect(osc.onended).not.toBeNull();
+      osc.onended?.(new Event('ended'));
+      expect(osc.onended).toBeNull();
+      expect(osc.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('integrates AbyssalMusic by default on unmute, supports setMusicMuted, and disposes cleanly', () => {
+    const { audio, update, gains, filters, oscillators, context } = setup('running', false);
+    expect(audio.isMusicMuted()).toBe(false);
+    audio.setMuted(false);
+    update(0, { active: true, predatorState: 'HUNT', predatorDist: 75, deltaBpm: 14 });
+    // 1 bed oscillator + 5 music drone oscillators + hunt/tension transient voices
+    expect(oscillators.length).toBeGreaterThanOrEqual(6);
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(1);
+
+    audio.setMusicMuted(true);
+    expect(audio.isMusicMuted()).toBe(true);
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(0);
+
+    audio.setMusicMuted(false);
+    expect(audio.isMusicMuted()).toBe(false);
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(1);
+
+    audio.dispose();
+    expect(context.close).toHaveBeenCalledTimes(1);
+    for (const node of [...gains, ...filters, ...oscillators]) {
+      expect(node.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('auto-unlocks on first dive gesture unless user explicitly muted', () => {
+    const { audio } = setup('running', false);
+    expect(audio.isMuted()).toBe(true);
+    audio.unlockOnGesture();
+    expect(audio.isMuted()).toBe(false);
+
+    audio.setMuted(true);
+    expect(audio.isMuted()).toBe(true);
+    audio.unlockOnGesture();
+    expect(audio.isMuted()).toBe(true);
+
+    audio.setMuted(false);
+    expect(audio.isMuted()).toBe(false);
+  });
+
+  it('suppresses all Phase E cues when muted or inactive', () => {
+    const { audio, update, factory, frequencies } = setup();
+    const fireAll = () => {
+      audio.playKeyClick('switch');
+      audio.playThrusterPulse();
+      audio.playTorpedoLaunch();
+      audio.playExplosion(1);
+      audio.playFlareDeploy();
+      audio.playSalvagePickup();
+      audio.playScareStinger('ambush');
+    };
+    update(0);
+    fireAll();
+    expect(factory).not.toHaveBeenCalled();
+
+    audio.setMuted(false);
+    update(50, { active: false });
+    fireAll();
+    expect(frequencies()).toEqual([]);
   });
 });
