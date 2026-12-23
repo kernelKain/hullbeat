@@ -8,11 +8,11 @@ import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormali
 import type { SensorErrorEvent } from '../shared/contracts';
 import { describeSensorError } from './consentHelpers';
 import { FixtureDive, type Profile } from './fixtureDive';
+import { HydrophoneAudio } from './hydrophoneAudio';
 import { LiveDive, type DiveSession } from './liveDive';
 import { Oscilloscope } from './Oscilloscope';
 import { drawScope } from './scopes';
 import { drawSonar, sonarScale } from './sonar';
-import { StarterAudio } from './starterAudio';
 import { TelemetryRail, type SteerKey } from './TelemetryRail';
 import './console.css';
 
@@ -110,7 +110,7 @@ function ConsoleSession({
   const keys = useRef(new Map<string, SteerKey>());
   const touches = useRef(new Map<number, SteerKey>());
   const tap = useRef<{ key: SteerKey; until: number } | null>(null);
-  const audio = useRef<StarterAudio | null>(null);
+  const audio = useRef<HydrophoneAudio | null>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
   const pulseCanvas = useRef<HTMLCanvasElement>(null);
   const breathCanvas = useRef<HTMLCanvasElement>(null);
@@ -137,7 +137,12 @@ function ConsoleSession({
   const changePause = useCallback((next: boolean) => {
     if (latest.current.dive.outcome || (sensorFailed.current && !next)) return;
     simulation.current.paused = next;
-    if (next) audio.current?.update({ nowMs: 0, pulseBpm: null, deltaBpm: null, active: false });
+    if (next) {
+      const { sector, predator } = latest.current.dive;
+      audio.current?.update({
+        nowMs: 0, pulseBpm: null, deltaBpm: null, sector, predatorState: predator.state, predatorDist: Infinity, active: false,
+      });
+    }
     clearSteering();
     setPaused(next);
   }, [clearSteering]);
@@ -269,7 +274,7 @@ function ConsoleSession({
   }, [changePause, changeSettings, clearSteering, ping, toggleAudio, togglePreview, whisper]);
 
   useEffect(() => {
-    const sound = new StarterAudio();
+    const sound = new HydrophoneAudio();
     audio.current = sound;
     const chart = surface(mapCanvas.current);
     const pulse = surface(pulseCanvas.current);
@@ -323,9 +328,14 @@ function ConsoleSession({
         nowMs: time,
         pulseBpm: next.frame.pulseBpm,
         deltaBpm: next.deltaBpm,
+        sector: next.dive.sector,
+        predatorState: next.dive.predator.state,
+        predatorDist: Math.hypot(next.dive.player.x - next.dive.predator.x, next.dive.player.y - next.dive.predator.y),
         active: !simulation.current.paused && next.dive.status === 'ACTIVE_DIVE' && (!live || next.dive.lastSampleMs !== null),
       });
       if (next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing();
+      if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
+      if (before.dive.outcome === null && next.dive.outcome !== null) sound.triggerOutcome(next.dive.outcome);
       const still = motion.current.manual || motion.current.system;
       if (dirty || painted !== next || still !== lastMotion) {
         const stale = next.dive.status === 'SENSOR_STALE';
