@@ -1,14 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { ConsentConfig, IpcResult, PreloadAPI, SensorErrorEvent } from '../shared/contracts';
+import type { ConsentConfig, DiveSessionLog, IpcResult, PreloadAPI, SensorErrorEvent } from '../shared/contracts';
 import { startCameraPump, type CameraPumpHandle } from './cameraCapture';
 import { ConsentScreen } from './ConsentScreen';
 import { BROWSER_BRIDGE_UNAVAILABLE, classifyCameraError } from './consentHelpers';
+import { DebriefScreen } from './DebriefScreen';
 import { EqualizationTracker, INITIAL_EQUALIZATION } from './equalization';
 import { EqualizationScreen } from './EqualizationScreen';
 import { SonarConsole } from './SonarConsole';
 
-type Screen = 'CONSENT_REQUIRED' | 'EQUALIZING' | 'ACTIVE_DIVE' | 'OFFLINE_FIXTURE';
+type Screen = 'CONSENT_REQUIRED' | 'EQUALIZING' | 'ACTIVE_DIVE' | 'OFFLINE_FIXTURE' | 'DEBRIEF';
 type ConsentError = Pick<SensorErrorEvent, 'code' | 'message'>;
 type Handoff = ReturnType<EqualizationTracker['handOff']>;
 
@@ -48,10 +49,13 @@ export function HullbeatApp() {
   const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [equalizationNotice, setEqualizationNotice] = useState<string | null>(null);
+  const [debrief, setDebrief] = useState<{ log: DiveSessionLog; synthetic: boolean } | null>(null);
   const mounted = useRef(false);
   const opening = useRef(false);
   const deletingFiles = useRef(false);
   const activeSession = useRef<LiveSession | null>(null);
+  const terminalRelease = useRef<Promise<ConsentError | null> | null>(null);
+  const completing = useRef(false);
   const captureVideoRef = useRef<HTMLVideoElement>(null);
   const initialCount = useRef<Promise<IpcResult<number>> | null>(null);
   const bridge = window.hullbeat;
@@ -83,6 +87,7 @@ export function HullbeatApp() {
       return;
     }
     opening.current = true;
+    terminalRelease.current = null;
     // Keep the same capture element mounted from the approved startup through gameplay.
     flushSync(() => {
       setSensorError(null);
@@ -195,6 +200,60 @@ export function HullbeatApp() {
     }
   }
 
+  const releaseCompletedDive = useCallback(() => {
+    const active = activeSession.current;
+    if (!active) return;
+    activeSession.current = null;
+    setLiveStream(null);
+    terminalRelease.current = (async () => {
+      try {
+        const result = await releaseSession(active);
+        return result.ok ? null : { code: result.code, message: result.message };
+      } catch {
+        return RUNTIME_ERROR;
+      }
+    })();
+  }, []);
+
+  async function completeDive(log: DiveSessionLog, synthetic: boolean) {
+    if (completing.current) return;
+    completing.current = true;
+    try {
+      if (!synthetic) releaseCompletedDive();
+      const error = !synthetic && terminalRelease.current ? await terminalRelease.current : null;
+      if (!mounted.current) return;
+      setHandoff(null);
+      setLogCount(null);
+      setStorageStatus(error ? 'Camera released. The desktop sensor session did not confirm shutdown.' : null);
+      setDebrief({ log, synthetic });
+      setScreen('DEBRIEF');
+      if (bridge) {
+        try {
+          const count = await bridge.listLocalLogCount();
+          if (mounted.current && count.ok) setLogCount(count.data);
+        } catch {
+          if (mounted.current && !error) setStorageStatus('Could not read the saved log count.');
+        }
+      }
+    } finally {
+      completing.current = false;
+    }
+  }
+
+  async function exportDive(log: DiveSessionLog, png: string): Promise<string> {
+    if (!bridge) throw new Error('Local export unavailable');
+    const result = await bridge.exportDive(log, png);
+    if (!result.ok) throw new Error(result.code);
+    setLogCount(result.data.savedCount);
+    setStorageStatus(null);
+    return `Saved dive ${result.data.diveId} · ${result.data.savedCount} local logs.`;
+  }
+
+  function leaveDebrief(diveAgain: boolean) {
+    setScreen(diveAgain && debrief?.synthetic ? 'OFFLINE_FIXTURE' : 'CONSENT_REQUIRED');
+    setDebrief(null);
+  }
+
   async function deleteAllLogs() {
     if (!bridge || !logCount || deletingFiles.current) return;
     deletingFiles.current = true;
@@ -209,11 +268,15 @@ export function HullbeatApp() {
         setStorageStatus(`Deleted ${result.data} local log ${result.data === 1 ? 'file' : 'files'}. 0 files remaining.`);
       } else {
         setSensorError({ code: result.code, message: result.message });
+        setStorageStatus('Could not delete all local logs.');
         const count = await bridge.listLocalLogCount();
         if (mounted.current) setLogCount(count.ok ? count.data : null);
       }
     } catch {
-      if (mounted.current) setSensorError(STORE_ERROR);
+      if (mounted.current) {
+        setSensorError(STORE_ERROR);
+        setStorageStatus('Could not delete all local logs.');
+      }
     } finally {
       deletingFiles.current = false;
       if (mounted.current) setDeleting(false);
@@ -226,9 +289,15 @@ export function HullbeatApp() {
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
       notice={equalizationNotice} onEnter={enterDive} onAbort={() => { void stopLive(); }} />}
     {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} liveStream={liveStream}
-      initialSensor={handoff.sensor} initialSample={handoff.sample} onAbort={() => { void stopLive(); }} />}
+      initialSensor={handoff.sensor} initialSample={handoff.sample} onAbort={() => { void stopLive(); }}
+      onTerminal={releaseCompletedDive} onComplete={(log) => { void completeDive(log, false); }} />}
     {screen === 'OFFLINE_FIXTURE' &&
-      <SonarConsole mode="fixture" initialSector={2} onAbort={() => setScreen('CONSENT_REQUIRED')} />}
+      <SonarConsole mode="fixture" initialSector={2} onAbort={() => setScreen('CONSENT_REQUIRED')}
+        onComplete={(log) => { void completeDive(log, true); }} />}
+    {screen === 'DEBRIEF' && debrief && <DebriefScreen log={debrief.log} synthetic={debrief.synthetic} logCount={logCount}
+      storageStatus={storageStatus} deleting={deleting} onExport={bridge ? exportDive : undefined}
+      onDeleteAllLogs={bridge ? () => { void deleteAllLogs(); } : undefined}
+      onDiveAgain={() => leaveDebrief(true)} onReturnToConsent={() => leaveDebrief(false)} />}
     {screen === 'CONSENT_REQUIRED' && <ConsentScreen starting={starting} deleting={deleting} hasNativeStore={!!bridge}
       logCount={logCount} storageStatus={storageStatus} sensorError={sensorError} onBeginLive={beginLive}
       onDeleteAllLogs={deleteAllLogs} onLaunchFixture={() => { setSensorError(null); setScreen('OFFLINE_FIXTURE'); }} />}

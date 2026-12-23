@@ -1,0 +1,73 @@
+.debrief-screen { grid-template-columns: minmax(0, 1fr); }
+.debrief-content {
+  display: grid;
+  min-width: 0;
+  align-content: center;
+  gap: clamp(8px, 1.4vh, 16px);
+  padding: clamp(9px, 1.5vh, 18px) clamp(10px, 2.2vw, 40px);
+}
+.debrief-summary {
+  display: grid;
+  grid-template-columns: 1.28fr 1.26fr repeat(4, minmax(0, 1fr));
+  width: min(100%, 1400px);
+  margin: 0 auto;
+  background: #0b1c15;
+  border: 1px solid #365f4d;
+  font-family: var(--font-mono);
+}
+.debrief-summary > div { min-width: 0; padding: 4px clamp(7px, 1.2vw, 22px); }
+.debrief-summary > div + div { border-left: 1px solid #365f4d; }
+.debrief-summary dt {
+  min-height: 1.5em;
+  color: #bedaca;
+  font-size: clamp(9px, 1.05vw, 13px);
+  letter-spacing: 0.065em;
+  text-transform: uppercase;
+}
+.debrief-summary dd {
+  margin: 0;
+  color: #f3e7d0;
+  font-size: clamp(15px, 2vw, 30px);
+  font-weight: 780;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+.debrief-summary dd[data-outcome] { font-size: clamp(13px, 1.55vw, 22px); }
+.debrief-grade dd { color: #91f8c2; }
+.debrief-summary dd[data-grade="BREACH"], .debrief-summary dd[data-outcome="HULL_BREACH"] { color: #ff9b98; }
+.debrief-summary dd[data-outcome="O2_DEPLETED"] { color: #ffd193; }
+.debrief-summary dd[data-outcome="EXTRACTED"] { color: #91f8c2; }
+.debrief-chart {
+  width: min(100%, calc((100dvh - 2 * var(--bezel) - 270px) * 16 / 9), 1320px);
+  margin: 0 auto;
+}
+.debrief-chart canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: #07110d;
+}
+.debrief-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin-top: 5px;
+  color: #a9cbba;
+  font: 600 clamp(9px, 1vw, 12px)/1.35 var(--font-mono);
+}
+.debrief-actions { gap: 6px 14px; }
+.debrief-file-actions, .debrief-navigation { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.debrief-file-actions > span { color: #bad7c8; font: 650 11px/1.35 var(--font-mono); }
+.debrief-actions .debrief-export:not(:disabled) { background: #9bf4c9; border-color: #9bf4c9; color: #10271b; }
+.debrief-actions .debrief-export:hover:not(:disabled) { background: #c2ffdf; }
+.debrief-actions .debrief-status { flex-basis: 100%; color: #a1f2c8; overflow-wrap: anywhere; }
+.debrief-actions .debrief-status[data-error="true"] { color: #ffd193; }
+
+@media (max-width: 680px) {
+  .debrief-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .debrief-summary > div:nth-child(n+4) { border-top: 1px solid #365f4d; }
+  .debrief-summary > div:nth-child(4) { border-left: 0; }
+  .debrief-chart { width: 100%; }
+}

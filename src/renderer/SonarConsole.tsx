@@ -1,12 +1,13 @@
 import {
-  AudioLines, ChevronRight, Clock3, HeartPulse, Pause, Play, RotateCcw, ScanEye,
+  AudioLines, ChevronRight, Clock3, FileChartColumn, HeartPulse, Pause, Play, RotateCcw, ScanEye,
   SlidersHorizontal, Sun, Volume2, VolumeX, Waves, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Point } from '../engine/predatorAi';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
-import type { SensorErrorEvent } from '../shared/contracts';
+import type { DiveSessionLog, SensorErrorEvent } from '../shared/contracts';
 import { describeSensorError } from './consentHelpers';
+import { DiveRecorder } from './diveRecorder';
 import { FixtureDive, type Profile } from './fixtureDive';
 import { HydrophoneAudio } from './hydrophoneAudio';
 import { LiveDive, type DiveSession } from './liveDive';
@@ -75,6 +76,8 @@ export interface SonarConsoleProps {
   initialSensor?: SensorNormalizer;
   initialSample?: NormalizedSample | null;
   onAbort?: () => void;
+  onComplete?: (log: DiveSessionLog) => void;
+  onTerminal?: () => void;
 }
 
 export function SonarConsole({ mode = 'fixture', initialSector = 2, ...props }: SonarConsoleProps) {
@@ -83,7 +86,7 @@ export function SonarConsole({ mode = 'fixture', initialSector = 2, ...props }: 
 }
 
 function ConsoleSession({
-  mode, initialSector, liveVideoRef, liveStream, initialSensor, initialSample, onAbort,
+  mode, initialSector, liveVideoRef, liveStream, initialSensor, initialSample, onAbort, onComplete, onTerminal,
 }: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
   const live = mode === 'live';
   const canPreview = !live || !!liveVideoRef || !!liveStream;
@@ -100,6 +103,8 @@ function ConsoleSession({
   const [systemReduced, setSystemReduced] = useState(false);
   const [sensorError, setSensorError] = useState<SensorErrorEvent | null>(null);
   const [fps, setFps] = useState(0);
+  const [initialRecorder] = useState(() => new DiveRecorder());
+  const recorder = useRef(initialRecorder);
   const simulation = useRef(initial);
   const sensorFailed = useRef(false);
   const recoverableNotice = useRef(false);
@@ -169,6 +174,8 @@ function ConsoleSession({
     const next = live ? new LiveDive(sector) : new FixtureDive(sector);
     simulation.current = next;
     latest.current = next.tick(0, { x: 0, y: 0 });
+    recorder.current = new DiveRecorder();
+    recorder.current.record(latest.current);
     setView(latest.current);
     setProfile('steady');
     sensorFailed.current = false;
@@ -176,6 +183,13 @@ function ConsoleSession({
     setSensorError(null);
     changePause(false);
     changeSettings(false, settingsOpen.current);
+  }
+
+  function finishDive() {
+    if (!onComplete) return;
+    simulation.current.paused = true;
+    clearSteering();
+    onComplete(recorder.current.finalize(latest.current.dive.outcome ?? 'ABORTED'));
   }
 
   useEffect(() => {
@@ -324,6 +338,7 @@ function ConsoleSession({
       previousTime = time;
       const next = simulation.current.tick(live ? elapsed : Math.min(100, elapsed), { x, y });
       latest.current = next;
+      if (next !== before || elapsed === 0) recorder.current.record(next);
       sound.update({
         nowMs: time,
         pulseBpm: next.frame.pulseBpm,
@@ -335,7 +350,10 @@ function ConsoleSession({
       });
       if (next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing();
       if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
-      if (before.dive.outcome === null && next.dive.outcome !== null) sound.triggerOutcome(next.dive.outcome);
+      if (before.dive.outcome === null && next.dive.outcome !== null) {
+        sound.triggerOutcome(next.dive.outcome);
+        onTerminal?.();
+      }
       const still = motion.current.manual || motion.current.system;
       if (dirty || painted !== next || still !== lastMotion) {
         const stale = next.dive.status === 'SENSOR_STALE';
@@ -370,7 +388,7 @@ function ConsoleSession({
       audio.current = null;
       sound.dispose();
     };
-  }, [live]);
+  }, [live, onTerminal]);
 
   const { dive } = view;
   const title = SECTORS[dive.sector - 1];
@@ -432,13 +450,18 @@ function ConsoleSession({
                 <label className="hb-motion"><input type="checkbox" checked={reduced || systemReduced} disabled={systemReduced}
                   onChange={(event) => { motion.current.manual = event.currentTarget.checked; setReduced(event.currentTarget.checked); }} />
                   {systemReduced ? 'Reduced motion (system)' : 'Reduced motion'}</label>
-                {live ? onAbort && <div className="hb-settings-actions">
-                  <button type="button" onClick={onAbort}><X size={15} /> End live dive</button>
-                </div> : <div className="hb-settings-actions">
-                  <button type="button" onClick={() => restart(1)}><Play size={15} /> Start full dive</button>
-                  <button type="button" onClick={() => restart(2)}><RotateCcw size={15} /> Reset preview</button>
-                  {onAbort && <button type="button" onClick={onAbort}><X size={15} /> Return to consent</button>}
-                </div>}
+                <div className="hb-settings-actions">
+                  {!live && <>
+                    <button type="button" onClick={() => restart(1)}><Play size={15} /> Start full dive</button>
+                    <button type="button" onClick={() => restart(2)}><RotateCcw size={15} /> Reset preview</button>
+                  </>}
+                  {onComplete && <button type="button" onClick={finishDive}>
+                    <FileChartColumn size={15} /> {outcome ? 'View Strip Chart Debrief' : 'Finish & Debrief'}
+                  </button>}
+                  {onAbort && (!live || !onComplete) && <button type="button" onClick={onAbort}>
+                    <X size={15} /> {live ? 'End live dive' : 'Return to consent'}
+                  </button>}
+                </div>
                 <p>Render: {fps} FPS · {live ? 'Live IPC' : 'Fixture (camera off)'}</p>
               </section>}
             </div>
@@ -467,9 +490,13 @@ function ConsoleSession({
               <h3>{status[0]}</h3>
               <p>{status[1]}</p>
               {fatalError ? onAbort && <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
-                : outcome ? live && onAbort
-                ? <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
-                : <button type="button" onClick={() => restart(1)}><RotateCcw size={16} /> Dive again</button>
+                : outcome ? <>
+                  {onComplete && <button type="button" onClick={finishDive}><FileChartColumn size={16} /> View Strip Chart Debrief</button>}
+                  {!live && <button type="button" onClick={() => restart(1)}><RotateCcw size={16} /> Dive again</button>}
+                  {live && !onComplete && (onAbort
+                    ? <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
+                    : <button type="button" onClick={() => restart(1)}><RotateCcw size={16} /> Dive again</button>)}
+                </>
                 : lost ? <button type="button" onClick={() => changeSettings(true)}><SlidersHorizontal size={16} /> Settings</button>
                   : <button type="button" onClick={() => changePause(false)}><Play size={16} /> Resume dive</button>}
             </div>
