@@ -9,6 +9,8 @@ export interface DiveSession {
   paused: boolean;
   ping(): void;
   whisper(): void;
+  fireTorpedo(): void;
+  deployFlare(): void;
   tick(dtMs: number, move: Point, boost?: boolean): ConsoleFrame;
 }
 
@@ -32,6 +34,8 @@ export class LiveDive implements DiveSession {
   private pendingWhisperStarted = false;
   private pendingPingFired = false;
   private pendingSpace = false;
+  private pendingTorpedo = false;
+  private pendingFlare = false;
   private view: ConsoleFrame;
 
   constructor(sector: 1 | 2 = 1, initialSensor = new SensorNormalizer(), initialSample: NormalizedSample | null = null) {
@@ -77,6 +81,18 @@ export class LiveDive implements DiveSession {
   }
 
   whisper(): void {}
+
+  fireTorpedo(): void {
+    if (!this.paused && !this.view.dive.outcome && this.view.dive.status === 'ACTIVE_DIVE' && this.normalized) {
+      this.pendingTorpedo = true;
+    }
+  }
+
+  deployFlare(): void {
+    if (!this.paused && !this.view.dive.outcome && this.view.dive.status === 'ACTIVE_DIVE' && this.normalized) {
+      this.pendingFlare = true;
+    }
+  }
 
   private diveSample(sample: NormalizedSample): NormalizedSample {
     return this.equalized && sample.sensorMode === 'WARMING_UP'
@@ -126,6 +142,8 @@ export class LiveDive implements DiveSession {
     this.pendingSpace = false;
     this.pendingPingFired = false;
     this.pendingWhisperStarted = false;
+    this.pendingTorpedo = false;
+    this.pendingFlare = false;
   }
 
   private advance(nowMs: number, move: Point, boost: boolean, staleArrival: boolean) {
@@ -137,6 +155,8 @@ export class LiveDive implements DiveSession {
     }
     const pingFired = !stale && this.pendingPingFired;
     const whisperStarted = !stale && this.pendingWhisperStarted;
+    const fireTorpedo = !stale && this.pendingTorpedo;
+    const deployFlare = !stale && this.pendingFlare;
     this.clearEdges();
 
     const previous = this.view.dive;
@@ -152,6 +172,8 @@ export class LiveDive implements DiveSession {
       nowMs,
       move,
       boost,
+      fireTorpedo,
+      deployFlare,
       sensor: { ...sensor, whisperStarted },
       breathTrace: this.frame.breathTrace,
       opticalHint: this.frame.opticalHint,

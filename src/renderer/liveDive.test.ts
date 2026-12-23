@@ -160,4 +160,25 @@ describe('LiveDive', () => {
     dive.pushFrame(frame(150));
     expect(dive.tick(100, idle).dive.status).toBe('SENSOR_STALE');
   });
+
+  it('forwards single-edge torpedo fire and flare deploy on live sessions and clears on pause', () => {
+    const dive = new LiveDive(1);
+    dive.pushFrame(frame(0));
+    dive.tick(50, idle);
+    dive.fireTorpedo();
+    dive.deployFlare();
+    const fired = dive.tick(50, forward);
+    expect(fired.dive.torpedoAmmo).toBe(2);
+    expect(fired.dive.torpedoes).toHaveLength(1);
+    expect(fired.dive.flareCharges).toBe(1);
+    expect(fired.dive.flares).toHaveLength(1);
+
+    dive.fireTorpedo();
+    dive.deployFlare();
+    dive.paused = true;
+    dive.paused = false;
+    const next = dive.tick(50, forward);
+    expect(next.dive.torpedoAmmo).toBe(2);
+    expect(next.dive.flareCharges).toBe(1);
+  });
 });

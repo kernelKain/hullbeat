@@ -78,4 +78,30 @@ describe('predator AI', () => {
     expect(stepPredator(home, { ...step, elapsedMs: Number.NaN })).toBe(home);
     expect(stepPredator(home, { ...step, echo: { x: 499, y: 60 } })).toMatchObject({ x: 499, y: 60 });
   });
+
+  it('forces RETREAT while stunned and ignores player noise until stun clears', () => {
+    const hunting = { ...spawnPredator(1), x: 560, y: 60, state: 'HUNT' as const, target: player, loudMs: 2000, quietMs: 0 };
+    const stunned = stepPredator(hunting, { ...step, ringR: 220, stunMs: 5000 });
+    expect(stunned.state).toBe('RETREAT');
+    expect(stunned.target).toBeNull();
+    expect(stunned.x).toBeLessThan(hunting.x);
+  });
+
+  it('distracts and slows a hunting predator when a bright countermeasure flare is nearby', () => {
+    const hunting = { ...spawnPredator(1), x: 580, y: 60, state: 'HUNT' as const, target: { x: 640, y: 60 }, loudMs: 2000, quietMs: 0 };
+    const flare = { x: 500, y: 60 };
+    const distracted = stepPredator(hunting, { ...step, player: { x: 640, y: 60 }, ringR: 120, flare });
+    expect(distracted.state).toBe('INVESTIGATE_ECHO');
+    expect(distracted.target).toEqual(flare);
+    expect(distracted.x).toBeLessThan(hunting.x);
+    expect(hunting.x - distracted.x).toBeLessThan(69 * 0.05);
+  });
+
+  it('triggers a close-range ambush lunge speed burst during HUNT', () => {
+    const nearPredator = { ...spawnPredator(1), x: 500, y: 60, state: 'HUNT' as const, target: { x: 560, y: 60 }, loudMs: 2000, quietMs: 0 };
+    const farPredator = { ...spawnPredator(1), x: 350, y: 60, state: 'HUNT' as const, target: { x: 560, y: 60 }, loudMs: 2000, quietMs: 0 };
+    const nearStep = stepPredator(nearPredator, { ...step, player: { x: 560, y: 60 }, ringR: 120 });
+    const farStep = stepPredator(farPredator, { ...step, player: { x: 560, y: 60 }, ringR: 120 });
+    expect(nearStep.x - nearPredator.x).toBeGreaterThan((farStep.x - farPredator.x) * 1.15);
+  });
 });

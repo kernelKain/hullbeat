@@ -64,6 +64,8 @@ export class FixtureDive implements DiveSession {
   private running = false;
   private whisperUntil = 0;
   private pingRequested = false;
+  private torpedoRequested = false;
+  private flareRequested = false;
   private readonly sensor = new SensorNormalizer();
   private readonly shutter = new ShutterDetector();
   private normalized: NormalizedSample;
@@ -100,6 +102,20 @@ export class FixtureDive implements DiveSession {
     }
   }
 
+  fireTorpedo() {
+    if (!this.paused) {
+      this.torpedoRequested = true;
+      this.running = true;
+    }
+  }
+
+  deployFlare() {
+    if (!this.paused) {
+      this.flareRequested = true;
+      this.running = true;
+    }
+  }
+
   tick(dtMs: number, move: Point, boost = false): ConsoleFrame {
     const until = this.now + dtMs;
     if (this.paused || this.view.dive.outcome || !Number.isFinite(until) || until <= this.now) return this.view;
@@ -123,13 +139,19 @@ export class FixtureDive implements DiveSession {
       pingFired = ping?.fired ?? false;
       cooldownMs = ping?.cooldownRemainingMs ?? cooldownMs;
     }
+    const fireTorpedo = this.torpedoRequested;
+    const deployFlare = this.flareRequested;
     this.pingRequested = false;
+    this.torpedoRequested = false;
+    this.flareRequested = false;
     if (!this.running) dive = { ...dive, nowMs };
     dive = stepDive(dive, {
       nowMs,
       sensor: this.normalized,
       move,
       boost,
+      fireTorpedo,
+      deployFlare,
       breathTrace: frame.breathTrace,
       opticalHint: frame.opticalHint,
       pingFired,

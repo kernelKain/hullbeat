@@ -112,4 +112,23 @@ describe('FixtureDive', () => {
       sector: 1, player: { x: 0, y: 0 }, oxygen: 100, elapsedMs: 0, echo: null, pingUntilMs: 0,
     });
   });
+
+  it('queues single-edge torpedo fire and flare deployment while ignoring inputs while paused', () => {
+    const run = new FixtureDive(1);
+    run.fireTorpedo();
+    run.deployFlare();
+    const first = run.tick(50, forward);
+    expect(first.dive.torpedoAmmo).toBe(2);
+    expect(first.dive.torpedoes).toHaveLength(1);
+    expect(first.dive.flareCharges).toBe(1);
+    expect(first.dive.flares).toHaveLength(1);
+
+    run.paused = true;
+    run.fireTorpedo();
+    run.deployFlare();
+    run.paused = false;
+    const afterResume = run.tick(50, forward);
+    expect(afterResume.dive.torpedoAmmo).toBe(2);
+    expect(afterResume.dive.flareCharges).toBe(1);
+  });
 });

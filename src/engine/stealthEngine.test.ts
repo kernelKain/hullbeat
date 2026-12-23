@@ -47,9 +47,11 @@ describe('stealth engine', () => {
     const moved = stepDive(start, tick);
     expect(moved).not.toBe(start);
     expect(start).toEqual(original);
-    expect(moved.player.x).toBeCloseTo(68 / Math.sqrt(2));
-    expect(moved.player.y).toBeCloseTo(68 / Math.sqrt(2));
-    expect(moved.velocity).toEqual({ x: 68 / Math.sqrt(2), y: 68 / Math.sqrt(2) });
+    expect(moved.player.x).toBeCloseTo(moved.player.y);
+    expect(moved.player.x).toBeGreaterThan(40);
+    expect(moved.player.x).toBeLessThan(68 / Math.sqrt(2));
+    expect(moved.velocity.x).toBeCloseTo(68 / Math.sqrt(2), 2);
+    expect(moved.velocity.y).toBeCloseTo(68 / Math.sqrt(2), 2);
     expect(moved.elapsedMs).toBe(1000);
     expect(moved.opticalHint).toBe('Fixture hint');
   });
@@ -62,13 +64,16 @@ describe('stealth engine', () => {
     const cruise = stepDive(initial, input(1000, { move }));
     const flank = stepDive(initial, input(1000, { move, boost: true }));
     expect(cruise).toMatchObject({ boosting: false, ringR: 30 });
-    expect(cruise.player.x).toBeCloseTo(68);
-    expect(flank).toMatchObject({ boosting: true, ringR: 68, velocity: { x: 68 * 1.62, y: 0 } });
-    expect(flank.player.x).toBeCloseTo(68 * 1.62);
+    expect(cruise.velocity.x).toBeCloseTo(68, 2);
+    expect(cruise.player.x).toBeGreaterThan(60);
+    expect(flank).toMatchObject({ boosting: true, ringR: 68 });
+    expect(flank.velocity.x).toBeCloseTo(68 * 1.62, 2);
+    expect(flank.player.x).toBeGreaterThan(cruise.player.x * 1.5);
     expect(cruise.oxygen).toBeCloseTo(99.46);
     expect(flank.oxygen).toBeCloseTo(98.91);
     const stopped = stepDive(flank, input(2000, { boost: true }));
-    expect(stopped).toMatchObject({ boosting: false, ringR: 30, player: flank.player, velocity: { x: 0, y: 0 } });
+    expect(stopped).toMatchObject({ boosting: false, ringR: 30, velocity: { x: 0, y: 0 } });
+    expect(stopped.player.x).toBeGreaterThan(flank.player.x);
     expect(stopped.oxygen).toBeCloseTo(flank.oxygen - 0.54);
   });
 
@@ -196,7 +201,8 @@ describe('stealth engine', () => {
     const current = sample(0);
     let dive = stepDive(createDive(), input(0, { sensor: current }));
     dive = stepDive(dive, input(100, { sensor: current, move: { x: 1, y: 0 } }));
-    expect(dive.player.x).toBeCloseTo(6.8);
+    expect(dive.player.x).toBeGreaterThan(3);
+    expect(dive.player.x).toBeLessThan(6.8);
     const before = stepDive(dive, input(3000, { sensor: current }));
     const pause = stepDive(before, input(3001, { sensor: current }));
     expect(pause).toMatchObject({
@@ -208,7 +214,7 @@ describe('stealth engine', () => {
     expect(resume).toMatchObject({ status: 'ACTIVE_DIVE', elapsedMs: pause.elapsedMs, player: before.player });
     const next = stepDive(resume, input(3150, { sensor: sample(3100), move: { x: 1, y: 0 } }));
     expect(next.elapsedMs).toBe(3050);
-    expect(next.player.x).toBeCloseTo(10.2);
+    expect(next.player.x).toBeGreaterThan(before.player.x);
   });
 
   it('pauses on a long tick gap even when a new sample accompanies it', () => {
@@ -332,5 +338,107 @@ describe('stealth engine', () => {
     expect(state.elapsedMs).toBeLessThanOrEqual(65_000);
     expect(state.oxygen).toBeGreaterThan(0);
     expect(state.mines.every(({ triggered }) => !triggered)).toBe(true);
+  });
+
+  it('accelerates smoothly with thrust and glides to a stop with water drag', () => {
+    const start = createDive();
+    const t1 = stepDive(start, input(50, { move: { x: 1, y: 0 } }));
+    const t2 = stepDive(t1, input(100, { move: { x: 1, y: 0 } }));
+    const t3 = stepDive(t2, input(600, { move: { x: 1, y: 0 } }));
+    expect(t1.velocity.x).toBeGreaterThan(0);
+    expect(t1.velocity.x).toBeLessThan(MOVE_PER_SECOND);
+    expect(t2.velocity.x).toBeGreaterThan(t1.velocity.x);
+    expect(t3.velocity.x).toBeCloseTo(MOVE_PER_SECOND, 0);
+
+    const glide1 = stepDive(t3, input(650, { move: { x: 0, y: 0 } }));
+    expect(glide1.velocity.x).toBeGreaterThan(0);
+    expect(glide1.velocity.x).toBeLessThan(t3.velocity.x);
+    expect(glide1.player.x).toBeGreaterThan(t3.player.x);
+
+    const settled = stepDive(glide1, input(2000, { move: { x: 0, y: 0 } }));
+    expect(settled.velocity).toEqual({ x: 0, y: 0 });
+  });
+
+  it('fires acoustic torpedoes with recoil, cooldown, ammo limit, and +160m noise tradeoff', () => {
+    const start = createDive();
+    expect(start.torpedoAmmo).toBe(3);
+    expect(start.torpedoCooldownMs).toBe(0);
+
+    const fired = stepDive(start, input(50, { fireTorpedo: true }));
+    expect(fired.torpedoAmmo).toBe(2);
+    expect(fired.torpedoes).toHaveLength(1);
+    expect(fired.torpedoes[0]!.vx).toBeCloseTo(260);
+    expect(fired.velocity.x).toBeLessThan(0);
+    expect(fired.ringR).toBeGreaterThanOrEqual(190);
+    expect(fired.torpedoCooldownMs).toBeGreaterThan(1300);
+
+    const blocked = stepDive(fired, input(100, { fireTorpedo: true }));
+    expect(blocked.torpedoAmmo).toBe(2);
+
+    const noiseCleared = stepDive(fired, input(2700));
+    expect(noiseCleared.ringR).toBe(30);
+    expect(noiseCleared.torpedoCooldownMs).toBe(0);
+  });
+
+  it('destroys tethered sea mines permanently with a torpedo and emits MINE_BLAST', () => {
+    const mine = { id: 'mine-test', x: 80, y: 0, radius: 18, triggered: false };
+    let state = { ...createDive(), mines: [mine], player: { x: 10, y: 0 } };
+    state = stepDive(state, input(50, { fireTorpedo: true }));
+    for (let t = 100; t <= 450; t += 50) state = stepDive(state, input(t));
+    expect(state.mines[0]?.triggered).toBe(true);
+    expect(state.destroyedMineIds).toContain('mine-test');
+    expect(state.minesDestroyed).toBe(1);
+    expect(state.explosions.some((e) => e.kind === 'MINE_BLAST')).toBe(true);
+    expect(state.torpedoes).toHaveLength(0);
+  });
+
+  it('stuns and knocks back the Leviathan (+95m, 7s RETREAT) on torpedo hit', () => {
+    let state: DiveState = {
+      ...createDive(),
+      player: { x: 200, y: 0 },
+      predator: { ...spawnPredator(1), x: 290, y: 0, state: 'HUNT' as const, target: { x: 200, y: 0 } },
+    };
+    state = stepDive(state, input(50, { fireTorpedo: true }));
+    for (let t = 100; t <= 450; t += 50) state = stepDive(state, input(t));
+    expect(state.leviathanHits).toBe(1);
+    expect(state.leviathanStunMs).toBeGreaterThan(6000);
+    expect(state.predator.state).toBe('RETREAT');
+    expect(state.predator.x).toBeGreaterThan(340);
+    expect(state.explosions.some((e) => e.kind === 'LEVIATHAN_HIT')).toBe(true);
+  });
+
+  it('deploys countermeasure flares that last 6s, distract predator, and recharge every 14s', () => {
+    const start = createDive();
+    expect(start.flareCharges).toBe(2);
+    const deployed = stepDive(start, input(50, { deployFlare: true }));
+    expect(deployed.flareCharges).toBe(1);
+    expect(deployed.flares).toHaveLength(1);
+    expect(deployed.flareCooldownMs).toBe(13_950);
+
+    let current = deployed;
+    for (let t = 550; t <= 5550; t += 500) current = stepDive(current, input(t));
+    expect(current.flares).toHaveLength(1);
+    const expired = stepDive(current, input(6100));
+    expect(expired.flares).toHaveLength(0);
+
+    let recharged = expired;
+    for (let t = 6600; t <= 14_600; t += 500) recharged = stepDive(recharged, input(t));
+    expect(recharged.flareCharges).toBe(2);
+    expect(recharged.flareCooldownMs).toBe(0);
+  });
+
+  it('includes 3 deterministic salvage pods that restore +1 hull and +1 torpedo once', () => {
+    const world = createWorldFeatures();
+    expect(world.salvagePods).toHaveLength(3);
+    const pod = { id: 'salvage-test', x: 50, y: 0, radius: 18, collected: false };
+    const damaged = { ...createDive(), player: { x: 40, y: 0 }, hull: 1, torpedoAmmo: 1, salvagePods: [pod] };
+    const picked = stepDive(damaged, input(50));
+    expect(picked.hull).toBe(2);
+    expect(picked.torpedoAmmo).toBe(2);
+    expect(picked.salvageCollected).toBe(1);
+    expect(picked.salvagePods[0]?.collected).toBe(true);
+    const again = stepDive(picked, input(100));
+    expect(again.hull).toBe(2);
+    expect(again.torpedoAmmo).toBe(2);
   });
 });

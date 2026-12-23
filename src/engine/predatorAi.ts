@@ -17,10 +17,15 @@ interface PredatorInput {
   player: Point;
   ringR: number;
   echo: Point | null;
+  stunMs?: number;
+  flare?: Point | null;
 }
 
 const HUNT_AFTER_MS = 1500;
 const RETREAT_AFTER_MS = 3000;
+const AMBUSH_LUNGE_RANGE = 95;
+const AMBUSH_LUNGE_MULTIPLIER = 1.28;
+const FLARE_BLIND_RANGE = 180;
 
 export function centerY(x: number): number {
   return 90 * Math.sin(x * Math.PI / 500);
@@ -40,21 +45,34 @@ function steer(from: Point, to: Point, maxDistance: number): Point {
 }
 
 export function stepPredator(p: Predator, input: PredatorInput): Predator {
-  const { dtMs, elapsedMs, sector, player, ringR, echo } = input;
+  const { dtMs, elapsedMs, sector, player, ringR, echo, stunMs = 0, flare = null } = input;
   if (!Number.isFinite(dtMs) || dtMs < 0 || !Number.isFinite(elapsedMs) || elapsedMs < 0
       || !Number.isFinite(player.x) || !Number.isFinite(player.y) || !Number.isFinite(ringR)) {
     return p;
   }
 
   const home = spawnPredator(sector);
+  if (stunMs > 0) {
+    const { x, y } = steer(p, home, 64 * dtMs / 1000);
+    return { x, y, state: 'RETREAT', target: null, loudMs: 0, quietMs: 0 };
+  }
+
   const distance = Math.hypot(p.x - player.x, p.y - player.y);
   const loud = ringR >= 65 && distance <= ringR + 10 * sector;
   const heard = echo !== null && Math.hypot(p.x - echo.x, p.y - echo.y) <= 230 + 50 * sector;
+  const flareDist = flare !== null ? Math.hypot(p.x - flare.x, p.y - flare.y) : Infinity;
+  const flareDistracted = flare !== null && flareDist <= 280 + 40 * sector;
+  const flareBlinded = flare !== null && flareDist <= FLARE_BLIND_RANGE;
   const patrolX = home.x + 85 * Math.sin(elapsedMs / 3500);
   const patrol = { x: patrolX, y: home.y + centerY(patrolX) };
   let { state, target, loudMs, quietMs } = p;
 
-  if (heard) {
+  if (flareDistracted && flare) {
+    state = 'INVESTIGATE_ECHO';
+    target = { x: flare.x, y: flare.y };
+    loudMs = 0;
+    quietMs = 0;
+  } else if (heard) {
     state = 'INVESTIGATE_ECHO';
     target = { x: echo.x, y: echo.y };
     loudMs = 0;
@@ -77,12 +95,15 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
     }
   }
 
-  const speed = {
+  let speed = {
     PATROL: 38,
     INVESTIGATE_ECHO: 52 + sector * 6,
     HUNT: 62 + sector * 7,
     RETREAT: 48,
   }[state];
+  if (flareBlinded) speed *= 0.55;
+  else if (state === 'HUNT' && distance <= AMBUSH_LUNGE_RANGE) speed *= AMBUSH_LUNGE_MULTIPLIER;
+
   const destination = state === 'PATROL' ? patrol : state === 'RETREAT' ? home : target ?? p;
   const { x, y } = steer(p, destination, speed * dtMs / 1000);
   if (state === 'RETREAT' && x === home.x && y === home.y) return home;
