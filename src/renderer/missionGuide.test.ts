@@ -26,7 +26,7 @@ describe('MissionGuideTracker', () => {
     dive = { ...dive, echo: { x: 130, y: 0, expiresMs: 10_000 } };
     expect(tracker.update(dive, false)).toMatchObject({
       stepIndex: 3, title: 'SILENT RUNNING', completed: [true, true, true, false],
-      instruction: 'Use Thermal Plumes (-50% noise), collect cyan O₂ Vents (+25% O₂), stay calm & reach Extraction (3,000m).',
+      instruction: 'Use Thermal Plumes (-50% noise), O₂ Vents, Salvage Pods, Torpedoes [E] & Flares [Q] to reach Extraction (3,000m).',
     });
     expect(tracker.update({ ...dive, echo: null, outcome: 'HULL_BREACH' }, false).allComplete).toBe(false);
     expect(tracker.update({ ...dive, echo: null, outcome: 'EXTRACTED' }, false)).toMatchObject({

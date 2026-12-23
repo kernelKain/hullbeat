@@ -341,7 +341,23 @@
   color: #c3efdb;
   background: #19372b;
 }
-.hb-vignette-stress, .hb-vignette-hit, .hb-vignette-pickup { position: absolute; inset: 0; pointer-events: none; }
+.hb-cockpit-dome, .hb-glass-cracks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 1;
+}
+.hb-glass-cracks.hb-cracks-critical:not(.hb-cracks-static) {
+  animation: hb-crack-pulse 1.8s ease-in-out infinite;
+}
+@keyframes hb-crack-pulse {
+  0%, 100% { filter: drop-shadow(0 0 2px #ff5c5c55); }
+  50% { filter: drop-shadow(0 0 7px #ff5c5cc0); }
+}
+.hb-vignette-stress, .hb-vignette-hit, .hb-vignette-alert, .hb-vignette-pickup { position: absolute; inset: 0; pointer-events: none; }
+.hb-vignette-alert { background: radial-gradient(ellipse, #ff2e3810 38%, #ff2638b8 98%); }
 .hb-vignette-stress { background: radial-gradient(ellipse, transparent 39%, #ae23358c 84%, #cc2838d1); transition: opacity 180ms linear; }
 .hb-vignette-hit { background: radial-gradient(ellipse, #d24d3413 44%, #ff693ac9 96%); }
 .hb-vignette-pickup { background: radial-gradient(ellipse, transparent 48%, #59eafa80 93%); }
@@ -355,6 +371,17 @@
   font-size: 10px;
   font-weight: 750;
   white-space: nowrap;
+}
+.hb-viewport-status .hb-scare-pill {
+  color: #ffd8d4;
+  border-color: #d45258;
+  background: #3b0f16f0;
+  letter-spacing: 0.08em;
+}
+.hb-viewport-status .hb-salvage-pill {
+  color: #fff0b8;
+  border-color: #c29b45;
+  background: #2c230ef0;
 }
 .hb-viewport-status .hb-pickup-pill, .hb-viewport-status .hb-thermal-pill {
   color: #b8f6ff;
@@ -546,7 +573,44 @@
 .hb-contact svg, .hb-contact b { color: #ff8c84; }
 .hb-rail-status .hb-warning, .hb-sensor-note { color: #ffc085; }
 .hb-sensor-note { line-height: 1.3; font-size: clamp(9px, 0.8vw, 12px); letter-spacing: 0.045em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.hb-controls { display: grid; grid-template-rows: repeat(4, minmax(29px, 1fr)) auto; padding: 0 var(--rail-inset); }
+.hb-controls { display: grid; grid-template-rows: repeat(3, minmax(27px, 1fr)) auto auto; padding: 0 var(--rail-inset); }
+.hb-ordnance-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 5px 0;
+  border-top: 1px solid #244437;
+}
+.hb-ordnance-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid #3c6555;
+  border-radius: 3px;
+  background: #10241c;
+  color: #dbeae1;
+  font-size: clamp(10px, 0.88vw, 12px);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.hb-ordnance-btn span { display: inline-flex; align-items: center; gap: 4px; }
+.hb-ordnance-btn b { color: #ffd479; }
+.hb-ordnance-btn svg { color: #9fdac1; }
+.hb-ordnance-btn kbd {
+  min-width: 18px;
+  min-height: 17px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid #466659;
+  border-radius: 2px;
+  background: #13261f;
+  color: #d5e7df;
+  font: 700 9px/1 var(--font-mono);
+}
+.hb-ordnance-btn:hover:not(:disabled) { background: #1a372c; border-color: #6ab596; color: #b8ffe0; }
+.hb-ordnance-btn:disabled { opacity: 0.45; }
 
 .hb-controls > :is(.hb-steer, .hb-command) {
   min-height: clamp(29px, 4.1vh, 48px);
@@ -593,7 +657,8 @@
 .hb-extra-controls {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 6px;
   padding: 3px 0 4px;
   border-top: 1px solid #244437;
   font-size: 10px;
@@ -601,7 +666,7 @@
 .hb-extra-controls :is(span, button) { display: inline-flex; align-items: center; gap: 4px; }
 .hb-extra-controls kbd { min-height: 17px; min-width: 18px; }
 .hb-extra-controls button { padding: 0 3px; border: 0; background: transparent; }
-.hb-extra-controls button:hover:not(:disabled) { color: #b0ffdb; }
+.hb-extra-controls button:hover:not(:disabled), .hb-extra-controls button[aria-pressed="true"] { color: #b0ffdb; }
 .hb-extra-controls button:disabled { opacity: 0.55; }
 
 .hb-manual-modal {
@@ -664,7 +729,7 @@
   .hb-dial-meta { letter-spacing: 0.09em; }
   .hb-controls > :is(.hb-steer, .hb-command) { min-height: 28px; }
 }
-@media (prefers-reduced-motion: reduce) { .hb-vignette-stress { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .hb-vignette-stress { transition: none; } .hb-glass-cracks.hb-cracks-critical { animation: none; } }
 
 @media (max-width: 1050px) {
   .hb-header { gap: 11px; }
@@ -683,7 +748,8 @@
   .hb-attribution { display: none; }
   .hb-brand h1 { font-size: clamp(17px, 4vw, 26px); }
   .hb-rail { border-left: 0; border-top: 1px solid var(--hb-line); grid-template-rows: 172px auto auto auto auto; }
-  .hb-controls > :is(.hb-steer, .hb-command) { min-height: 46px; font-size: 14px; }
+  .hb-controls > :is(.hb-steer, .hb-command) { min-height: 44px; font-size: 14px; }
+  .hb-ordnance-btn { min-height: 40px; font-size: 13px; padding: 6px 8px; }
   .console-screen .hb-key { min-width: 36px; min-height: 33px; font-size: 12px; }
   .hb-tank, .hb-hull, .hb-rail-status { padding-block: 10px; }
   .hb-scopes { grid-template-columns: minmax(0, 1fr); }

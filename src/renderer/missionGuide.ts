@@ -15,7 +15,7 @@ const STEPS = [
     'Close eyes 0.5s or press SPACE to fire a 3D sonar shockwave & reveal mines.'],
   ['DECOY WHISPER', 'Press F (or whisper live) to drop an amber Decoy Echo & lure the Leviathan.',
     'Whisper aloud to drop an amber Decoy Echo & lure the Leviathan away.'],
-  ['SILENT RUNNING', 'Use Thermal Plumes (-50% noise), collect cyan O₂ Vents (+25% O₂), stay calm & reach Extraction (3,000m).'],
+  ['SILENT RUNNING', 'Use Thermal Plumes (-50% noise), O₂ Vents, Salvage Pods, Torpedoes [E] & Flares [Q] to reach Extraction (3,000m).'],
 ] as const;
 
 export class MissionGuideTracker {

@@ -474,6 +474,37 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
     ctx.setLineDash([]);
     if (detailed && ping > 0) label(ctx, 'TETHERED MINE', x + r + 5, y + 4, '#ff9389');
   }
+  for (const pod of dive.salvagePods) {
+    if (pod.collected) continue;
+    const x = p.x(pod.x), y = p.y(pod.y);
+    if (!inView(x, y, 14)) continue;
+    ctx.strokeStyle = '#ffd166';
+    ctx.fillStyle = '#ffd16645';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 5); ctx.lineTo(x + 5, y); ctx.lineTo(x, y + 5); ctx.lineTo(x - 5, y);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    if (detailed) label(ctx, 'SALVAGE', x + 8, y + 3, '#ffd166');
+  }
+  for (const flare of dive.flares) {
+    const x = p.x(flare.x), y = p.y(flare.y);
+    if (!inView(x, y, 22)) continue;
+    ctx.strokeStyle = '#8ef8ff';
+    circle(ctx, x, y, 6);
+    ctx.stroke();
+    circle(ctx, x, y, 14);
+    ctx.strokeStyle = '#69f0ff55';
+    ctx.stroke();
+    if (detailed) label(ctx, 'FLARE', x + 10, y - 6, '#8ef8ff');
+  }
+  for (const torp of dive.torpedoes) {
+    const x = p.x(torp.x), y = p.y(torp.y);
+    if (!inView(x, y, 12)) continue;
+    ctx.fillStyle = '#ffd166';
+    circle(ctx, x, y, 3.2);
+    ctx.fill();
+  }
   ctx.restore();
 }
 

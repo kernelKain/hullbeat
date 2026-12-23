@@ -1,4 +1,4 @@
-import { AudioLines, Crosshair, Gauge, Move, Radar, ScanFace, Shield, Signal, Wind } from 'lucide-react';
+import { AudioLines, Crosshair, Flame, Gauge, Move, Radar, Rocket, ScanFace, Shield, Signal, Wind } from 'lucide-react';
 import type { CSSProperties, PointerEvent } from 'react';
 import type { ConsoleFrame } from './fixtureDive';
 
@@ -11,6 +11,8 @@ interface TelemetryRailProps {
   controlsDisabled: boolean;
   onPing: () => void;
   onWhisper: () => void;
+  onTorpedo: () => void;
+  onFlare: () => void;
   onPreview: () => void;
   onCamera: () => void;
   onHold: (id: number, key: SteerKey) => void;
@@ -70,7 +72,7 @@ function AcousticDial({ view }: { view: ConsoleFrame }) {
 }
 
 export function TelemetryRail({
-  view, preview, use3D, controlsDisabled, onPing, onWhisper, onPreview, onCamera, onHold, onRelease, onTap,
+  view, preview, use3D, controlsDisabled, onPing, onWhisper, onTorpedo, onFlare, onPreview, onCamera, onHold, onRelease, onTap,
 }: TelemetryRailProps) {
   const { dive, frame, cooldownMs } = view;
   const lost = dive.status === 'SENSOR_STALE';
@@ -99,7 +101,7 @@ export function TelemetryRail({
       </section>
       <section className="hb-rail-status" aria-label="Contact and sensor status">
         <div className="hb-rail-line hb-contact"><span><Crosshair size={15} /> PREDATOR</span>
-          <b><i />{PREDATOR_LABEL[dive.predator.state]}</b></div>
+          <b><i />{dive.leviathanStunMs > 0 ? 'STUNNED' : PREDATOR_LABEL[dive.predator.state]}</b></div>
         <div className="hb-rail-line"><span><Signal size={15} /> OPTICAL LOCK</span>
           <b className={optical < 90 ? 'hb-warning' : ''} title={dive.opticalHint || 'Synthetic optical reading'}>
             {lost ? 'OFFLINE' : `${optical}%`}</b></div>
@@ -127,12 +129,24 @@ export function TelemetryRail({
         <button type="button" className="hb-command" aria-label="Decoy whisper" disabled={controlsDisabled} onClick={onWhisper}>
           <span><AudioLines size={16} /> Decoy whisper</span><kbd>F</kbd>
         </button>
-        <button type="button" className="hb-command hb-preview-command" aria-pressed={preview} onClick={onPreview}>
-          <span><ScanFace size={16} /> Sensor preview</span><kbd>P</kbd>
-        </button>
+        <div className="hb-ordnance-row" aria-label="Torpedoes and countermeasure flares">
+          <button type="button" className="hb-ordnance-btn" aria-label="Fire acoustic torpedo"
+            disabled={controlsDisabled || dive.torpedoAmmo <= 0 || dive.torpedoCooldownMs > 0} onClick={onTorpedo}>
+            <span><Rocket size={13} aria-hidden="true" /> Torp <b>{dive.torpedoAmmo}/{dive.maxTorpedoes}</b></span>
+            <kbd>E</kbd>
+          </button>
+          <button type="button" className="hb-ordnance-btn" aria-label="Deploy countermeasure flare"
+            disabled={controlsDisabled || dive.flareCharges <= 0} onClick={onFlare}>
+            <span><Flame size={13} aria-hidden="true" /> Flare <b>{dive.flareCharges}/{dive.maxFlares}</b></span>
+            <kbd>Q</kbd>
+          </button>
+        </div>
         <div className="hb-extra-controls">
+          <button type="button" aria-label="Toggle sensor preview" aria-pressed={preview} onClick={onPreview}>
+            <ScanFace size={12} aria-hidden="true" /><kbd>P</kbd> PIP
+          </button>
           <span><kbd>SHIFT</kbd> Boost</span>
-          <button type="button" aria-label="Switch camera mode" disabled={!use3D} onClick={onCamera}><kbd>V</kbd> Camera</button>
+          <button type="button" aria-label="Switch camera mode" disabled={!use3D} onClick={onCamera}><kbd>V</kbd> Cam</button>
         </div>
       </section>
     </aside>
