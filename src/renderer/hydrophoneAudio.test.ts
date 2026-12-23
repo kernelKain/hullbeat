@@ -66,6 +66,40 @@ function setup(state: AudioContextState = 'running') {
 }
 
 describe('HydrophoneAudio', () => {
+  it('plays a short filtered metallic impact with a descending bass hit and releases its nodes', () => {
+    const { audio, update, frequencies, oscillators, filters, checkEnded } = setup();
+    audio.setMuted(false);
+    update(0);
+    audio.triggerHullImpact();
+    expect(frequencies()).toEqual([315, 92]);
+    expect(filters[1]?.type).toBe('bandpass');
+    expect(oscillators[2]?.frequency.exponentialRampToValueAtTime.mock.calls[0]?.[0]).toBe(39);
+    checkEnded();
+  });
+
+  it('plays a spaced, ascending oxygen pickup and releases its nodes', () => {
+    const { audio, update, frequencies, oscillators, checkEnded } = setup();
+    audio.setMuted(false);
+    update(0);
+    audio.triggerOxygenPickup();
+    expect(frequencies()).toEqual([520, 690, 930]);
+    expect(oscillators[2]?.start).toHaveBeenCalledWith(2.065);
+    expect(oscillators[3]?.start).toHaveBeenCalledWith(2.13);
+    checkEnded();
+  });
+
+  it('suppresses both gameplay cues if muted or inactive', () => {
+    const { audio, update, factory, frequencies } = setup();
+    const trigger = () => { audio.triggerHullImpact(); audio.triggerOxygenPickup(); };
+    update(0);
+    trigger();
+    expect(factory).not.toHaveBeenCalled();
+    audio.setMuted(false);
+    update(25, { active: false });
+    trigger();
+    expect(frequencies()).toEqual([]);
+  });
+
   it('allocates only on explicit unmute and resumes a suspended context on the gesture', () => {
     const { audio, context, factory, update } = setup('suspended');
     expect(audio.isMuted()).toBe(true);

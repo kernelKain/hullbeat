@@ -1,5 +1,5 @@
 import { centerY, type Point } from '../engine/predatorAi';
-import { halfWidth, sectorAt } from '../engine/stealthEngine';
+import { halfWidth, sectorAt, type DiveState } from '../engine/stealthEngine';
 import type { ConsoleFrame } from './fixtureDive';
 
 const TAU = Math.PI * 2;
@@ -420,6 +420,63 @@ function arrow(ctx: CanvasRenderingContext2D, from: Point, to: Point, color: str
   ctx.stroke();
 }
 
+function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Projection, dive: DiveState, ping: number) {
+  const inView = (x: number, y: number, pad: number) => x >= -pad && x <= w + pad && y >= -pad && y <= h + pad;
+  const detailed = w >= 660 && h >= 300;
+  ctx.save();
+  ctx.lineWidth = 1;
+  for (const plume of dive.thermalPlumes) {
+    const x = p.x(plume.x), y = p.y(plume.y), radius = plume.radius * p.scale;
+    if (!inView(x, y, radius)) continue;
+    const cloaked = Math.hypot(dive.player.x - plume.x, dive.player.y - plume.y) <= plume.radius;
+    circle(ctx, x, y, radius);
+    ctx.fillStyle = cloaked ? '#68f1ea30' : '#5fae9124';
+    ctx.fill();
+    ctx.strokeStyle = cloaked ? '#7cf4eb' : '#6ec7a5a0';
+    ctx.setLineDash([3, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    circle(ctx, x, y, Math.max(2, radius * 0.4));
+    ctx.stroke();
+    if (detailed) label(ctx, cloaked ? 'THERMAL COVER' : 'THERMAL PLUME', x + 10, y + 12, '#9be4cb');
+  }
+  for (const vent of dive.oxygenVents) {
+    const x = p.x(vent.x), y = p.y(vent.y);
+    if (!inView(x, y, 12)) continue;
+    const color = vent.collected ? '#436b64' : '#83f4ff';
+    ctx.strokeStyle = color;
+    circle(ctx, x, y, Math.max(5, vent.radius * p.scale));
+    ctx.stroke();
+    if (!vent.collected) {
+      ctx.beginPath();
+      ctx.moveTo(x - 3, y); ctx.lineTo(x + 3, y);
+      ctx.moveTo(x, y - 3); ctx.lineTo(x, y + 3);
+      ctx.stroke();
+    }
+    if (detailed) label(ctx, vent.collected ? 'VENT DEPLETED' : 'O₂ +25', x + 11, y - 7, color);
+  }
+  for (const mine of dive.mines) {
+    if (mine.triggered) continue;
+    const x = p.x(mine.x), y = p.y(mine.y);
+    if (!inView(x, y, 13)) continue;
+    ctx.strokeStyle = ping > 0 ? '#ff9389' : '#ed8580c7';
+    ctx.fillStyle = ping > 0 ? '#ff9389' : '#a74c52';
+    const size = ping > 0 ? 5.5 : 4;
+    ctx.beginPath();
+    ctx.moveTo(x, y - size); ctx.lineTo(x + size, y); ctx.lineTo(x, y + size); ctx.lineTo(x - size, y);
+    ctx.closePath();
+    ctx.fill();
+    const r = Math.max(7, mine.radius * p.scale);
+    circle(ctx, x, y, r);
+    ctx.stroke();
+    ctx.setLineDash([2, 2]);
+    line(ctx, x, y + size, x, y + r + 5);
+    ctx.setLineDash([]);
+    if (detailed && ping > 0) label(ctx, 'TETHERED MINE', x + r + 5, y + 4, '#ff9389');
+  }
+  ctx.restore();
+}
+
 export function sonarScale(w: number, h: number): number {
   return Math.min(h / 380, w / 635);
 }
@@ -451,6 +508,7 @@ export function drawSonar(
   sweepBeam(ctx, cx, cy, radius, t, reduced);
   drawReticle(ctx, cached);
   acoustic(ctx, cx, cy, dive.ringR * scale, dive.cabinNoise ? AMBER : MINT);
+  drawFeatures(ctx, w, h, p, dive, ping);
 
   if (ping && !reduced) {
     circle(ctx, cx, cy, (1 - ping) * Math.max(w, h) + 12);

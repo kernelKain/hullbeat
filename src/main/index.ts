@@ -14,6 +14,14 @@ let mainWindow: BrowserWindow | null = null;
 let pushedFrames = 0;
 let emittedFrames = 0;
 let lastEmittedFrame: BiometricFrame | null = null;
+let pulseFrames = 0;
+let lastValidPulseBpm: number | null = null;
+let lastValidPulseConf = 0;
+let lastValidPpgLen = 0;
+let breathFrames = 0;
+let lastValidBreathBpm: number | null = null;
+let lastValidBreathConf = 0;
+let lastValidBreathTraceLen = 0;
 let minEar = Number.POSITIVE_INFINITY;
 let maxEar = Number.NEGATIVE_INFINITY;
 let talkingFrames = 0;
@@ -25,6 +33,14 @@ function resetTelemetrySummary(): void {
   pushedFrames = 0;
   emittedFrames = 0;
   lastEmittedFrame = null;
+  pulseFrames = 0;
+  lastValidPulseBpm = null;
+  lastValidPulseConf = 0;
+  lastValidPpgLen = 0;
+  breathFrames = 0;
+  lastValidBreathBpm = null;
+  lastValidBreathConf = 0;
+  lastValidBreathTraceLen = 0;
   minEar = Number.POSITIVE_INFINITY;
   maxEar = Number.NEGATIVE_INFINITY;
   talkingFrames = 0;
@@ -39,7 +55,12 @@ function logRedactedSummary(): void {
   const hz = emittedFrames / elapsedSec;
   const earRange = Number.isFinite(minEar) ? `${minEar.toFixed(3)}..${maxEar.toFixed(3)}` : 'none';
   console.log(
-    `[HULLBEAT SESSION SUMMARY] elapsed=${elapsedSec.toFixed(1)}s pushed=${pushedFrames} emitted=${emittedFrames} (${hz.toFixed(1)} Hz) pulse=${lastEmittedFrame?.pulseBpm ?? 'null'}(conf=${lastEmittedFrame?.pulseConf ?? 0},ppg=${lastEmittedFrame?.ppgTrace.length ?? 0}) breath=${lastEmittedFrame?.breathBpm ?? 'null'}(conf=${lastEmittedFrame?.breathConf ?? 0},trace=${lastEmittedFrame?.breathTrace.length ?? 0}) talking=${talkingFrames} blinking=${blinkingFrames} ear=${earRange} optical=${lastEmittedFrame?.opticalCode ?? '-'}:${lastEmittedFrame?.opticalHint || 'OK'}`,
+    `[HULLBEAT SESSION SUMMARY] elapsed=${elapsedSec.toFixed(1)}s pushed=${pushedFrames} emitted=${emittedFrames} (${hz.toFixed(1)} Hz) `
+    + `pulse=${lastEmittedFrame?.pulseBpm ?? 'null'}(conf=${lastEmittedFrame?.pulseConf ?? 0},ppg=${lastEmittedFrame?.ppgTrace.length ?? 0}) `
+    + `breath=${lastEmittedFrame?.breathBpm ?? 'null'}(conf=${lastEmittedFrame?.breathConf ?? 0},trace=${lastEmittedFrame?.breathTrace.length ?? 0}) `
+    + `pulseFrames=${pulseFrames} lastValidPulseBpm=${lastValidPulseBpm ?? 'null'} lastValidPulseConf=${lastValidPulseConf} lastValidPpgLen=${lastValidPpgLen} `
+    + `breathFrames=${breathFrames} lastValidBreathBpm=${lastValidBreathBpm ?? 'null'} lastValidBreathConf=${lastValidBreathConf} lastValidBreathTraceLen=${lastValidBreathTraceLen} `
+    + `talking=${talkingFrames} blinking=${blinkingFrames} ear=${earRange} optical=${lastEmittedFrame?.opticalCode ?? '-'}:${lastEmittedFrame?.opticalHint || 'OK'}`,
   );
   sessionStartedMs = 0;
 }
@@ -57,6 +78,18 @@ const sensorBridge = new SensorBridge({
   onFrame: (frame: BiometricFrame) => {
     emittedFrames += 1;
     lastEmittedFrame = frame;
+    if (frame.pulseBpm !== null) {
+      pulseFrames += 1;
+      lastValidPulseBpm = frame.pulseBpm;
+      lastValidPulseConf = frame.pulseConf;
+      lastValidPpgLen = frame.ppgTrace.length;
+    }
+    if (frame.breathBpm !== null) {
+      breathFrames += 1;
+      lastValidBreathBpm = frame.breathBpm;
+      lastValidBreathConf = frame.breathConf;
+      lastValidBreathTraceLen = frame.breathTrace.length;
+    }
     if (frame.isTalking) talkingFrames += 1;
     if (frame.isBlinking) blinkingFrames += 1;
     if (frame.earScore !== null) {

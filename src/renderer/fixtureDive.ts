@@ -100,17 +100,17 @@ export class FixtureDive implements DiveSession {
     }
   }
 
-  tick(dtMs: number, move: Point): ConsoleFrame {
+  tick(dtMs: number, move: Point, boost = false): ConsoleFrame {
     const until = this.now + dtMs;
     if (this.paused || this.view.dive.outcome || !Number.isFinite(until) || until <= this.now) return this.view;
     if (move.x !== 0 || move.y !== 0) this.running = true;
     while (this.now < until && !this.view.dive.outcome) {
-      this.advance(Math.min(until, this.now + 50), move);
+      this.advance(Math.min(until, this.now + 50), move, boost);
     }
     return this.view;
   }
 
-  private advance(nowMs: number, move: Point) {
+  private advance(nowMs: number, move: Point, boost = false) {
     this.now = nowMs;
     let { frame, dive, cooldownMs } = this.view;
     let pingFired = false;
@@ -129,6 +129,7 @@ export class FixtureDive implements DiveSession {
       nowMs,
       sensor: this.normalized,
       move,
+      boost,
       breathTrace: frame.breathTrace,
       opticalHint: frame.opticalHint,
       pingFired,

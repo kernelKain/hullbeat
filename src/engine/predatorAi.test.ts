@@ -13,7 +13,7 @@ describe('predator AI', () => {
     expect(moved).toMatchObject({ state: 'PATROL', target: null });
     expect(moved.x).toBeGreaterThan(home.x);
     expect(moved.y).toBeLessThan(home.y);
-    expect(Math.hypot(moved.x - home.x, moved.y - home.y)).toBeCloseTo(1.3);
+    expect(Math.hypot(moved.x - home.x, moved.y - home.y)).toBeCloseTo(1.9);
     expect(home.x).toBe(500);
   });
 
@@ -66,7 +66,7 @@ describe('predator AI', () => {
     const echo = Object.freeze({ x: 490, y: 60 });
     const investigating = stepPredator(hunting, { ...step, echo });
     expect(investigating).toMatchObject({
-      x: 498.2, state: 'INVESTIGATE_ECHO', target: echo, loudMs: 0, quietMs: 0,
+      x: 497.1, state: 'INVESTIGATE_ECHO', target: echo, loudMs: 0, quietMs: 0,
     });
     expect(investigating.target).not.toBe(echo);
     expect(stepPredator(investigating, { ...step, player: { x: 570, y: 60 } })?.target).toEqual(echo);

@@ -9,7 +9,7 @@ export interface DiveSession {
   paused: boolean;
   ping(): void;
   whisper(): void;
-  tick(dtMs: number, move: Point): ConsoleFrame;
+  tick(dtMs: number, move: Point, boost?: boolean): ConsoleFrame;
 }
 
 const EMPTY_FRAME: BiometricFrame = {
@@ -84,7 +84,7 @@ export class LiveDive implements DiveSession {
       : sample;
   }
 
-  tick(dtMs: number, move: Point): ConsoleFrame {
+  tick(dtMs: number, move: Point, boost = false): ConsoleFrame {
     if (this.paused || this.view.dive.outcome || !Number.isFinite(dtMs) || dtMs < 0
         || !Number.isFinite(move.x) || !Number.isFinite(move.y)) return this.view;
 
@@ -100,12 +100,12 @@ export class LiveDive implements DiveSession {
     const rebase = this.view.dive.status === 'SENSOR_STALE' || this.view.dive.lastSampleMs === null;
     const staleArrival = this.lastArrivalNowMs !== null && until - this.lastArrivalNowMs > SENSOR_STALE_MS;
     if (dtMs > SENSOR_STALE_MS || staleArrival) {
-      this.advance(until, move, true);
+      this.advance(until, move, boost, true);
     } else if (rebase) {
-      this.advance(until, move, false);
+      this.advance(until, move, boost, false);
     } else {
       do {
-        this.advance(Math.min(until, this.nowMs + 50), move, false);
+        this.advance(Math.min(until, this.nowMs + 50), move, boost, false);
       } while (this.nowMs < until && !this.view.dive.outcome);
     }
     return this.view;
@@ -128,7 +128,7 @@ export class LiveDive implements DiveSession {
     this.pendingWhisperStarted = false;
   }
 
-  private advance(nowMs: number, move: Point, staleArrival: boolean) {
+  private advance(nowMs: number, move: Point, boost: boolean, staleArrival: boolean) {
     const sensor = this.normalized;
     if (!sensor) return;
     const stale = staleArrival || nowMs - sensor.monoMs > SENSOR_STALE_MS;
@@ -151,6 +151,7 @@ export class LiveDive implements DiveSession {
     }, {
       nowMs,
       move,
+      boost,
       sensor: { ...sensor, whisperStarted },
       breathTrace: this.frame.breathTrace,
       opticalHint: this.frame.opticalHint,

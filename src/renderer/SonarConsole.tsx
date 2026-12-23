@@ -1,6 +1,6 @@
 import {
-  AudioLines, ChevronRight, Clock3, FileChartColumn, HeartPulse, Pause, Play, RotateCcw, ScanEye,
-  SlidersHorizontal, Sun, Volume2, VolumeX, Waves, X,
+  AudioLines, ChevronRight, CircleHelp, Clock3, FileChartColumn, HeartPulse, Pause, Play, RotateCcw, ScanEye,
+  SlidersHorizontal, Sun, Video, Volume2, VolumeX, Waves, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Point } from '../engine/predatorAi';
@@ -11,7 +11,9 @@ import { DiveRecorder } from './diveRecorder';
 import { FixtureDive, type Profile } from './fixtureDive';
 import { HydrophoneAudio } from './hydrophoneAudio';
 import { LiveDive, type DiveSession } from './liveDive';
+import { MissionGuideTracker } from './missionGuide';
 import { Oscilloscope } from './Oscilloscope';
+import { AbyssalScene, isWebGLAvailable, type CameraMode } from './scene3d/AbyssalScene';
 import { drawScope } from './scopes';
 import { drawSonar, sonarScale } from './sonar';
 import { TelemetryRail, type SteerKey } from './TelemetryRail';
@@ -24,9 +26,13 @@ const PROFILES: ReadonlyArray<readonly [Profile, string]> = [
 const MOTION_KEYS: Readonly<Partial<Record<string, SteerKey>>> = {
   KeyW: 'W', KeyA: 'A', KeyS: 'S', KeyD: 'D', ArrowUp: 'W', ArrowLeft: 'A', ArrowDown: 'S', ArrowRight: 'D',
 };
-const AXES: Readonly<Record<SteerKey, Point>> = {
+const SONAR_AXES: Readonly<Record<SteerKey, Point>> = {
   W: { x: 0, y: -1 }, A: { x: -1, y: 0 }, S: { x: 0, y: 1 }, D: { x: 1, y: 0 },
 };
+const CHASE_AXES: Readonly<Record<SteerKey, Point>> = {
+  W: { x: 1, y: 0 }, A: { x: 0, y: -1 }, S: { x: -1, y: 0 }, D: { x: 0, y: 1 },
+};
+const PROGRESS_STEPS = ['Steering', 'Sonar', 'Decoy', 'Extraction'];
 const ATTESTATIONS = [
   { Icon: HeartPulse, label: 'Pulse', detail: '12s rPPG' },
   { Icon: Waves, label: 'Breath', detail: '30s chest' },
@@ -103,6 +109,14 @@ function ConsoleSession({
   const [systemReduced, setSystemReduced] = useState(false);
   const [sensorError, setSensorError] = useState<SensorErrorEvent | null>(null);
   const [fps, setFps] = useState(0);
+  const [webglSupported] = useState(isWebGLAvailable);
+  const [use3D, setUse3D] = useState(webglSupported);
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [guideVisible, setGuideVisible] = useState(true);
+  const [manual, setManual] = useState(false);
+  const [guideTracker] = useState(() => new MissionGuideTracker(view.dive.player.x));
+  const [guide, setGuide] = useState(() => guideTracker.update(view.dive, live));
   const [initialRecorder] = useState(() => new DiveRecorder());
   const recorder = useRef(initialRecorder);
   const simulation = useRef(initial);
@@ -113,10 +127,19 @@ function ConsoleSession({
   const fpsRef = useRef(0);
   const motion = useRef({ system: false, manual: false });
   const keys = useRef(new Map<string, SteerKey>());
+  const shiftHeld = useRef(false);
   const touches = useRef(new Map<number, SteerKey>());
   const tap = useRef<{ key: SteerKey; until: number } | null>(null);
   const audio = useRef<HydrophoneAudio | null>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
+  const webglCanvas = useRef<HTMLCanvasElement>(null);
+  const scene3d = useRef<AbyssalScene | null>(null);
+  const cameraModeRef = useRef<CameraMode>('chase');
+  const chartWrap = useRef<HTMLElement>(null);
+  const manualDialog = useRef<HTMLDialogElement>(null);
+  const manualButton = useRef<HTMLButtonElement>(null);
+  const manualOpen = useRef(false);
+  const resumeAfterManual = useRef(false);
   const pulseCanvas = useRef<HTMLCanvasElement>(null);
   const breathCanvas = useRef<HTMLCanvasElement>(null);
   const settingsWrap = useRef<HTMLDivElement>(null);
@@ -129,6 +152,7 @@ function ConsoleSession({
     keys.current.clear();
     touches.current.clear();
     tap.current = null;
+    shiftHeld.current = false;
   }, []);
 
   const changeSettings = useCallback((next: boolean, restoreFocus = false) => {
@@ -150,6 +174,36 @@ function ConsoleSession({
     }
     clearSteering();
     setPaused(next);
+  }, [clearSteering]);
+
+  const changeManual = useCallback((open: boolean) => {
+    if (manualOpen.current === open) return;
+    manualOpen.current = open;
+    if (open) {
+      resumeAfterManual.current = !simulation.current.paused;
+      changeSettings(false);
+      changePause(true);
+    } else {
+      if (resumeAfterManual.current && !document.hidden) changePause(false);
+      resumeAfterManual.current = false;
+    }
+    clearSteering();
+    setManual(open);
+  }, [changePause, changeSettings, clearSteering]);
+
+  const toggleCamera = useCallback(() => {
+    if (!scene3d.current) return;
+    const next = cameraModeRef.current === 'chase' ? 'cockpit' : 'chase';
+    cameraModeRef.current = next;
+    scene3d.current.setCameraMode(next);
+    setCameraMode(next);
+  }, []);
+
+  const fallbackToSonar = useCallback(() => {
+    scene3d.current = null;
+    clearSteering();
+    setWebglFailed(true);
+    setUse3D(false);
   }, [clearSteering]);
 
   const toggleAudio = useCallback(() => {
@@ -176,6 +230,9 @@ function ConsoleSession({
     latest.current = next.tick(0, { x: 0, y: 0 });
     recorder.current = new DiveRecorder();
     recorder.current.record(latest.current);
+    guideTracker.reset(latest.current.dive.player.x);
+    setGuide(guideTracker.update(latest.current.dive, live));
+    setGuideVisible(true);
     setView(latest.current);
     setProfile('steady');
     sensorFailed.current = false;
@@ -195,6 +252,43 @@ function ConsoleSession({
   useEffect(() => {
     if (settings && !live) profileSelect.current?.focus();
   }, [settings, live]);
+
+  useEffect(() => {
+    if (!manual) return;
+    const dialog = manualDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => {
+      dialog.close();
+      manualButton.current?.focus();
+    };
+  }, [manual]);
+
+  useEffect(() => {
+    const canvas = webglCanvas.current;
+    if (!use3D || !canvas) return;
+    let scene: AbyssalScene;
+    try {
+      const { width, height } = canvas.getBoundingClientRect();
+      scene = new AbyssalScene({ canvas, width, height, dpr: window.devicePixelRatio });
+      scene.setCameraMode(cameraModeRef.current);
+    } catch {
+      fallbackToSonar();
+      return;
+    }
+    scene3d.current = scene;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) scene.resize(entry.contentRect.width, entry.contentRect.height, window.devicePixelRatio);
+    });
+    observer.observe(canvas);
+    canvas.addEventListener('webglcontextlost', fallbackToSonar);
+    return () => {
+      canvas.removeEventListener('webglcontextlost', fallbackToSonar);
+      observer.disconnect();
+      if (scene3d.current === scene) scene3d.current = null;
+      scene.dispose();
+    };
+  }, [fallbackToSonar, use3D]);
 
   useEffect(() => {
     const video = pipVideoRef.current;
@@ -240,7 +334,8 @@ function ConsoleSession({
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (manualOpen.current) return;
       if (event.code === 'Escape') {
         event.preventDefault();
         if (event.repeat) return;
@@ -250,7 +345,13 @@ function ConsoleSession({
       }
       const target = event.target;
       if (target instanceof HTMLElement && target.closest('input, select, textarea, [contenteditable]:not([contenteditable="false"])')) return;
+      if (event.code === 'KeyH' || event.key === '?') {
+        event.preventDefault();
+        if (!event.repeat) changeManual(true);
+        return;
+      }
       if (settingsOpen.current) return;
+      shiftHeld.current = event.key === 'Shift' || event.shiftKey;
       const direction = MOTION_KEYS[event.code];
       if (direction) {
         event.preventDefault();
@@ -264,8 +365,12 @@ function ConsoleSession({
       else if (event.code === 'KeyF') whisper();
       else if (event.code === 'KeyM') toggleAudio();
       else if (event.code === 'KeyP') togglePreview();
+      else if (event.code === 'KeyV') toggleCamera();
     }
-    function keyup(event: KeyboardEvent) { keys.current.delete(event.code); }
+    function keyup(event: KeyboardEvent) {
+      keys.current.delete(event.code);
+      if (!event.shiftKey) shiftHeld.current = false;
+    }
     function visibility() { if (document.hidden) changePause(true); }
     function outside(event: globalThis.PointerEvent) {
       if (settingsOpen.current && event.target instanceof Node && !settingsWrap.current?.contains(event.target)) {
@@ -285,7 +390,7 @@ function ConsoleSession({
       document.removeEventListener('pointerdown', outside);
       clearSteering();
     };
-  }, [changePause, changeSettings, clearSteering, ping, toggleAudio, togglePreview, whisper]);
+  }, [changeManual, changePause, changeSettings, clearSteering, ping, toggleAudio, toggleCamera, togglePreview, whisper]);
 
   useEffect(() => {
     const sound = new HydrophoneAudio();
@@ -302,7 +407,7 @@ function ConsoleSession({
       layer.canvas.width = Math.max(1, Math.round(w * dpr));
       layer.canvas.height = Math.max(1, Math.round(h * dpr));
       layer.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (layer === chart) layer.canvas.parentElement?.style.setProperty('--scale-line', `${100 * sonarScale(w, h)}px`);
+      if (layer === chart) chartWrap.current?.style.setProperty('--scale-line', `${100 * sonarScale(w, h)}px`);
       dirty = true;
     }
     const observer = new ResizeObserver((entries) => {
@@ -324,19 +429,22 @@ function ConsoleSession({
       if (nextDpr !== dpr) {
         dpr = nextDpr;
         for (const layer of surfaces) if (layer) resize(layer, layer.w, layer.h);
+        const dimensions = webglCanvas.current?.getBoundingClientRect();
+        if (dimensions) scene3d.current?.resize(dimensions.width, dimensions.height, dpr);
       }
       const before = latest.current;
       let x = 0;
       let y = 0;
       const held = new Set([...keys.current.values(), ...touches.current.values()]);
       if (tap.current && time < tap.current.until) held.add(tap.current.key);
+      const axes = scene3d.current ? CHASE_AXES : SONAR_AXES;
       for (const direction of held) {
-        x += AXES[direction].x;
-        y += AXES[direction].y;
+        x += axes[direction].x;
+        y += axes[direction].y;
       }
       const elapsed = previousTime === null ? 0 : time - previousTime;
       previousTime = time;
-      const next = simulation.current.tick(live ? elapsed : Math.min(100, elapsed), { x, y });
+      const next = simulation.current.tick(live ? elapsed : Math.min(100, elapsed), { x, y }, shiftHeld.current);
       latest.current = next;
       if (next !== before || elapsed === 0) recorder.current.record(next);
       sound.update({
@@ -350,16 +458,27 @@ function ConsoleSession({
       });
       if (next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing();
       if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
+      if (next.dive.hull < before.dive.hull) sound.triggerHullImpact();
+      if (next.dive.lastPickupMs > before.dive.lastPickupMs) sound.triggerOxygenPickup();
       if (before.dive.outcome === null && next.dive.outcome !== null) {
         sound.triggerOutcome(next.dive.outcome);
         onTerminal?.();
       }
       const still = motion.current.manual || motion.current.system;
+      let drewFrame = false;
+      if (scene3d.current) {
+        try {
+          scene3d.current.render(next, still);
+          drewFrame = true;
+        } catch {
+          fallbackToSonar();
+        }
+      }
       if (dirty || painted !== next || still !== lastMotion) {
         const stale = next.dive.status === 'SENSOR_STALE';
         if (chart && chart.w > 0 && chart.h > 0) {
           drawSonar(chart.ctx, chart.w, chart.h, next, still);
-          renders.push(time);
+          drewFrame = true;
         }
         if (pulse) drawScope(pulse.ctx, pulse.w, pulse.h, next.frame.ppgTrace, 'pulse', stale);
         if (breath) drawScope(breath.ctx, breath.w, breath.h, next.frame.breathTrace, 'breath',
@@ -368,6 +487,7 @@ function ConsoleSession({
         painted = next;
         lastMotion = still;
       }
+      if (drewFrame) renders.push(time);
       while (renders[0] !== undefined && renders[0] <= time - 1000) renders.shift();
       fpsRef.current = renders.length;
       fpsTime ??= time;
@@ -377,6 +497,8 @@ function ConsoleSession({
       }
       if (time - reactTime >= 100 || next.dive.status !== before.dive.status) {
         reactTime = time;
+        const mission = guideTracker.update(next.dive, live);
+        setGuide((previous) => previous.completed.every((done, index) => done === mission.completed[index]) ? previous : mission);
         setView(next);
       }
       animation = requestAnimationFrame(paint);
@@ -388,11 +510,15 @@ function ConsoleSession({
       audio.current = null;
       sound.dispose();
     };
-  }, [live, onTerminal]);
+  }, [fallbackToSonar, guideTracker, live, onTerminal]);
 
   const { dive } = view;
   const title = SECTORS[dive.sector - 1];
   const lost = dive.status === 'SENSOR_STALE';
+  const stress = Math.max(dive.predator.state === 'HUNT' ? 0.62 : 0, Math.min(0.85, ((view.deltaBpm ?? 0) - 10) / 25));
+  const mineFlash = Math.min(1, Math.max(0, (dive.hullFlashUntilMs - dive.elapsedMs) / 1200));
+  const pickupAge = dive.elapsedMs - dive.lastPickupMs;
+  const pickup = dive.lastPickupMs > 0 && pickupAge < 1400;
   const fatalError = sensorError && !sensorError.recoverable ? describeSensorError(sensorError.code) : null;
   const outcome = dive.outcome ? OUTCOMES[dive.outcome] : null;
   const status = fatalError ? [fatalError.title, fatalError.action] : outcome ?? (lost ? ['SIGNAL LOST', live ? 'Dive held while awaiting fresh telemetry.'
@@ -430,6 +556,8 @@ function ConsoleSession({
               title={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={toggleAudio}>{muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
             <button type="button" className="hb-icon" aria-label="Bright bezel" aria-pressed={bright} title="Bright bezel"
               onClick={() => setBright((on) => !on)}><Sun size={17} /></button>
+            <button type="button" className="hb-icon" ref={manualButton} aria-label="Field manual" aria-haspopup="dialog"
+              title="Field manual [H or ?]" onClick={() => changeManual(true)}><CircleHelp size={17} /></button>
             <div className="hb-settings-wrap" ref={settingsWrap}>
               <button type="button" className="hb-icon" ref={settingsButton} aria-label="Settings" aria-expanded={settings}
                 aria-controls="hb-settings" title="Settings" onClick={() => changeSettings(!settings)}><SlidersHorizontal size={17} /></button>
@@ -450,6 +578,13 @@ function ConsoleSession({
                 <label className="hb-motion"><input type="checkbox" checked={reduced || systemReduced} disabled={systemReduced}
                   onChange={(event) => { motion.current.manual = event.currentTarget.checked; setReduced(event.currentTarget.checked); }} />
                   {systemReduced ? 'Reduced motion (system)' : 'Reduced motion'}</label>
+                <label className="hb-motion"><input type="checkbox" checked={use3D} disabled={!webglSupported}
+                  onChange={(event) => {
+                    clearSteering();
+                    setWebglFailed(false);
+                    setUse3D(event.currentTarget.checked);
+                  }} /> 3D Abyssal View</label>
+                {(!webglSupported || webglFailed) && <p role="status">WebGL unavailable. Using 2D sonar.</p>}
                 <div className="hb-settings-actions">
                   {!live && <>
                     <button type="button" onClick={() => restart(1)}><Play size={15} /> Start full dive</button>
@@ -468,15 +603,45 @@ function ConsoleSession({
           </div>
         </header>
 
-        <section className="hb-chart" aria-label="Tactical sonar chart">
-          <canvas ref={mapCanvas} aria-hidden="true" />
+        <section className={`hb-chart${use3D ? ' hb-chart-3d' : ''}`} ref={chartWrap}
+          aria-label={use3D ? 'Abyssal viewport and sonar radar' : 'Tactical sonar chart'}>
+          {use3D && <canvas ref={webglCanvas} className="hb-webgl-canvas" aria-hidden="true" />}
+          <div className={`hb-map-layer${use3D ? ' hb-minimap' : ''}`}>
+            {use3D && <span className="hb-minimap-label">SONAR RADAR</span>}
+            <canvas ref={mapCanvas} aria-hidden="true" />
+          </div>
+          <div className="hb-vignette-stress" style={{ opacity: stress }} aria-hidden="true" />
+          <div className="hb-vignette-hit" style={{ opacity: mineFlash }} aria-hidden="true" />
+          <div className="hb-vignette-pickup" style={{ opacity: pickup ? 1 - pickupAge / 1400 : 0 }} aria-hidden="true" />
           <div className="hb-chart-heading">
             <span>SECTOR 0{dive.sector} / 03</span>
             <h2>{title}</h2>
             <div className="hb-progress" aria-hidden="true">{SECTORS.map((sector, i) => <i key={sector} data-filled={i < dive.sector} />)}</div>
           </div>
           <div className="hb-clock" title="Elapsed dive time"><Clock3 size={15} aria-hidden="true" />{timer(dive.elapsedMs)}</div>
-          <div className="hb-scale" aria-hidden="true"><i />100 m</div>
+          {use3D && <button type="button" className="hb-camera-pill" aria-label={`Switch to ${cameraMode === 'chase' ? 'cockpit' : 'third-person'} camera`}
+            onClick={toggleCamera}><Video size={13} aria-hidden="true" />{cameraMode === 'chase' ? '3RD PERSON [V]' : 'COCKPIT [V]'}</button>}
+          <div className="hb-guide-dock">
+            {guideVisible && !status && <div className="hb-guide-bar">
+              <div className="hb-guide-copy" aria-live="polite">
+                <strong>{guide.allComplete ? 'MISSION COMPLETE' : `[${guide.badge}] ${guide.title}`}</strong>
+                {!guide.allComplete && <p>{guide.instruction}</p>}
+              </div>
+              <div className="hb-guide-steps" aria-label={`${guide.completed.filter(Boolean).length} of 4 steps complete`}>
+                {PROGRESS_STEPS.map((step, i) => <i key={step} data-done={guide.completed[i]} aria-hidden="true" />)}
+              </div>
+              <button type="button" className="hb-guide-close" aria-label="Dismiss mission guide"
+                onClick={() => { setGuideVisible(false); manualButton.current?.focus(); }}>
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>}
+            <div className="hb-viewport-status" aria-live="polite">
+              {dive.boosting && !status && <span>FLANK BOOST</span>}
+              {dive.inThermalPlume && !status && <span className="hb-thermal-pill">THERMAL MASK · -50% NOISE</span>}
+              {pickup && <span className="hb-pickup-pill">+25% O₂</span>}
+            </div>
+          </div>
+          {!use3D && <div className="hb-scale" aria-hidden="true"><i />100 m</div>}
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
           {preview && (live ? canPreview && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
@@ -503,8 +668,8 @@ function ConsoleSession({
           </div>}
         </section>
 
-        <TelemetryRail view={view} preview={preview} controlsDisabled={paused || lost || !!outcome || !!fatalError}
-          onPing={ping} onWhisper={whisper} onPreview={togglePreview}
+        <TelemetryRail view={view} preview={preview} use3D={use3D} controlsDisabled={paused || lost || !!outcome || !!fatalError}
+          onPing={ping} onWhisper={whisper} onPreview={togglePreview} onCamera={toggleCamera}
           onHold={(id, key) => touches.current.set(id, key)} onRelease={(id) => touches.current.delete(id)}
           onTap={(key) => { tap.current = { key, until: performance.now() + 130 }; }} />
         <footer className="hb-scopes" aria-label="Biometric oscilloscopes">
@@ -512,6 +677,40 @@ function ConsoleSession({
           <Oscilloscope kind="breath" view={view} canvasRef={breathCanvas} />
         </footer>
       </div>
+      {manual && <dialog ref={manualDialog} className="hb-manual-modal" aria-labelledby="hb-manual-title"
+        onCancel={(event) => { event.preventDefault(); changeManual(false); }}>
+        <header>
+          <div><span>HB–02 / OPERATOR NOTES</span><h2 id="hb-manual-title">Field Manual</h2></div>
+          <button type="button" aria-label="Close field manual" onClick={() => changeManual(false)}><X size={19} aria-hidden="true" /></button>
+        </header>
+        <div className="hb-manual-content">
+          <section aria-labelledby="hb-manual-controls">
+            <h3 id="hb-manual-controls">Controls</h3>
+            <dl>
+              <dt>WASD / Arrows</dt><dd>Steer. In 3D, W/↑ moves forward. In 2D sonar, D/→ moves forward.</dd>
+              <dt>SHIFT</dt><dd>Flank Boost. Move faster at the cost of more noise and O₂.</dd>
+              <dt>SPACE / Eye shutter</dt><dd>Active Sonar. In live mode, close your eyes for 0.5s to ping.</dd>
+              <dt>F / Whisper</dt><dd>Drop a Decoy Echo. Press F in fixture mode; whisper aloud in live mode.</dd>
+              <dt>V / P</dt><dd>Switch chase/cockpit views in 3D or toggle the sensor preview (PIP).</dd>
+              <dt>M / Esc</dt><dd>Toggle audio or pause the dive.</dd>
+            </dl>
+          </section>
+          <section aria-labelledby="hb-manual-world">
+            <h3 id="hb-manual-world">Hazards &amp; pickups</h3>
+            <dl>
+              <dt>Tethered sea mines</dt><dd>Cost one hull plate. Use sonar to spot them.</dd>
+              <dt>Cyan O₂ vents</dt><dd>Refill up to 25% of the tank once when you pass through.</dd>
+              <dt>Amber thermal plumes</dt><dd>Cut the acoustic ring by 50%, down to a minimum of 18 m.</dd>
+              <dt>Anglerfish Leviathan</dt><dd>Hunts loud submarines and investigates whispers.</dd>
+            </dl>
+          </section>
+          <section aria-labelledby="hb-manual-biometrics">
+            <h3 id="hb-manual-biometrics">Biometric rules</h3>
+            <p>Pulse above your resting BPM expands the acoustic ring. Calm breathing stabilizes ballast. Whispering drops a decoy, but it also briefly makes your submarine louder.</p>
+          </section>
+        </div>
+        <footer><button type="button" onClick={() => { setGuideVisible(true); changeManual(false); }}>Show mission guide</button></footer>
+      </dialog>}
     </main>
   );
 }

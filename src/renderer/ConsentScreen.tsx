@@ -87,11 +87,11 @@ export function ConsentScreen({
                 onChange={(event) => setCameraConsent(event.currentTarget.checked)} />
               <span><strong>I consent to camera access for this dive.</strong><small>Required for live play</small></span>
             </label>
-            <label className="manifest-check">
+            <label className="manifest-check manifest-optional">
               <input type="checkbox" name="enableTelemetry" checked={enableTelemetry}
                 onChange={(event) => setEnableTelemetry(event.currentTarget.checked)} />
               <span><strong>Opt in to Presage SmartSpectra telemetry (OFF by default)</strong>
-                <small className="manifest-default">DEFAULT: OFF</small></span>
+                <small>Optional — leave unchecked for local-only telemetry OFF (recommended)</small></span>
             </label>
             <div className="manifest-actions">
               <button className="manifest-begin" type="submit" disabled={!cameraConsent || starting}>

@@ -26,7 +26,7 @@
 }
 
 .manifest-screen h1, .manifest-screen h2, .manifest-screen h3, .manifest-screen button, .manifest-badge,
-.manifest-kicker, .manifest-default, .manifest-storage strong {
+.manifest-kicker, .manifest-storage strong {
   font-family: var(--font-mono);
 }
 .manifest-screen :is(h1, h2, h3, p) { margin: 0; }
@@ -181,15 +181,9 @@
 .manifest-check input { width: 17px; height: 17px; margin: 2px 1px; accent-color: #83edb9; cursor: pointer; }
 .manifest-check strong { font-weight: 650; color: #e6f3eb; }
 .manifest-check small { display: block; color: #a9c7b6; font-size: 12px; }
-.manifest-check .manifest-default {
-  width: fit-content;
-  margin-top: 3px;
-  padding: 1px 5px;
-  border: 1px solid #8e673e;
-  color: #ffce90;
-  font-size: 9px;
-  letter-spacing: 0.1em;
-}
+.manifest-optional { margin-block: 3px 8px; padding: 7px 8px; border: 1px solid #365147; background: #10241c; }
+.manifest-optional input { accent-color: #abc3b8; }
+.manifest-optional strong { color: #c2d6cb; font-size: 13px; }
 .manifest-actions { display: grid; gap: 7px; margin-top: 7px; }
 .manifest-actions button { justify-content: flex-start; text-align: left; }
 .manifest-actions .manifest-begin:not(:disabled) { background: #9bf4c9; border-color: #9bf4c9; color: #0a2318; }

@@ -183,6 +183,26 @@ export class HydrophoneAudio {
     this.play(graph, at, { from: 520, to: 360, seconds: 0.14, peak: 0.032, attack: 0.008, delay: 0.095, filter });
   }
 
+  triggerHullImpact(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    this.play(graph, at, {
+      from: 315, to: 142, seconds: 0.13, peak: 0.13, attack: 0.004, wave: 'sawtooth',
+      filter: { type: 'bandpass', hz: 390, q: 1.85 },
+    });
+    this.play(graph, at, { from: 92, to: 39, seconds: 0.29, peak: 0.12, attack: 0.008, delay: 0.015, wave: 'triangle' });
+  }
+
+  triggerOxygenPickup(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph) return;
+    const at = graph.context.currentTime;
+    for (const [i, hz] of [520, 690, 930].entries()) {
+      this.play(graph, at, { from: hz, to: hz * 1.04, seconds: 0.22, peak: 0.036, attack: 0.012, delay: i * 0.065 });
+    }
+  }
+
   triggerOutcome(outcome: DiveOutcome): void {
     const graph = this.runningGraph();
     if (!graph || outcome === 'ABORTED') return;

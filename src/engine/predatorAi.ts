@@ -78,10 +78,10 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
   }
 
   const speed = {
-    PATROL: 26,
-    INVESTIGATE_ECHO: 32 + sector * 4,
-    HUNT: 36 + sector * 5,
-    RETREAT: 32,
+    PATROL: 38,
+    INVESTIGATE_ECHO: 52 + sector * 6,
+    HUNT: 62 + sector * 7,
+    RETREAT: 48,
   }[state];
   const destination = state === 'PATROL' ? patrol : state === 'RETREAT' ? home : target ?? p;
   const { x, y } = steer(p, destination, speed * dtMs / 1000);

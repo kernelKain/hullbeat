@@ -1,4 +1,4 @@
-import { AudioLines, Crosshair, Gauge, Move, Radar, ScanFace, Signal, Wind } from 'lucide-react';
+import { AudioLines, Crosshair, Gauge, Move, Radar, ScanFace, Shield, Signal, Wind } from 'lucide-react';
 import type { CSSProperties, PointerEvent } from 'react';
 import type { ConsoleFrame } from './fixtureDive';
 
@@ -7,10 +7,12 @@ export type SteerKey = 'W' | 'A' | 'S' | 'D';
 interface TelemetryRailProps {
   view: ConsoleFrame;
   preview: boolean;
+  use3D: boolean;
   controlsDisabled: boolean;
   onPing: () => void;
   onWhisper: () => void;
   onPreview: () => void;
+  onCamera: () => void;
   onHold: (id: number, key: SteerKey) => void;
   onRelease: (id: number) => void;
   onTap: (key: SteerKey) => void;
@@ -68,7 +70,7 @@ function AcousticDial({ view }: { view: ConsoleFrame }) {
 }
 
 export function TelemetryRail({
-  view, preview, controlsDisabled, onPing, onWhisper, onPreview, onHold, onRelease, onTap,
+  view, preview, use3D, controlsDisabled, onPing, onWhisper, onPreview, onCamera, onHold, onRelease, onTap,
 }: TelemetryRailProps) {
   const { dive, frame, cooldownMs } = view;
   const lost = dive.status === 'SENSOR_STALE';
@@ -88,6 +90,13 @@ export function TelemetryRail({
         <div className="hb-tank-meter" role="progressbar" aria-label="Oxygen supply" aria-valuenow={tank}
           style={{ '--oxygen': `${tank}%` } as CSSProperties} />
       </section>
+      <section className="hb-hull" data-hull={dive.hull} aria-label="Hull integrity">
+        <div className="hb-rail-line"><span><Shield size={15} aria-hidden="true" /> HULL INTEGRITY</span>
+          <strong>{dive.hull} / {dive.maxHull}</strong></div>
+        <div className="hb-hull-plates" aria-hidden="true">
+          {[1, 2, 3].map((plate) => <i key={plate} data-intact={plate <= dive.hull} />)}
+        </div>
+      </section>
       <section className="hb-rail-status" aria-label="Contact and sensor status">
         <div className="hb-rail-line hb-contact"><span><Crosshair size={15} /> PREDATOR</span>
           <b><i />{PREDATOR_LABEL[dive.predator.state]}</b></div>
@@ -104,7 +113,8 @@ export function TelemetryRail({
       <section className="hb-controls" aria-label="Controls">
         <div className="hb-rail-line hb-steer"><span><Move size={16} /> Steer</span>
           <div className="hb-keys">{KEYS.map(([key, label]) => (
-            <button key={key} type="button" className="hb-key" aria-label={label} disabled={controlsDisabled}
+            <button key={key} type="button" className="hb-key"
+              aria-label={use3D && (key === 'W' || key === 'S') ? (key === 'W' ? 'Steer forward' : 'Steer in reverse') : label} disabled={controlsDisabled}
               onPointerDown={(event) => hold(event, key)} onPointerUp={(event) => onRelease(event.pointerId)}
               onPointerCancel={(event) => onRelease(event.pointerId)} onLostPointerCapture={(event) => onRelease(event.pointerId)}
               onClick={(event) => { if (event.detail === 0) onTap(key); }}>{key}</button>
@@ -120,6 +130,10 @@ export function TelemetryRail({
         <button type="button" className="hb-command hb-preview-command" aria-pressed={preview} onClick={onPreview}>
           <span><ScanFace size={16} /> Sensor preview</span><kbd>P</kbd>
         </button>
+        <div className="hb-extra-controls">
+          <span><kbd>SHIFT</kbd> Boost</span>
+          <button type="button" aria-label="Switch camera mode" disabled={!use3D} onClick={onCamera}><kbd>V</kbd> Camera</button>
+        </div>
       </section>
     </aside>
   );

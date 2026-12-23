@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { centerY, spawnPredator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
-import { createDive, halfWidth, sectorAt, stepDive, type DiveInput } from './stealthEngine';
+import {
+  BOOST_SPEED_MULTIPLIER, createDive, createWorldFeatures, halfWidth, MOVE_PER_SECOND, sectorAt, stepDive,
+  type DiveInput, type DiveState,
+} from './stealthEngine';
 
 function sample(monoMs: number, overrides: Partial<NormalizedSample> = {}): NormalizedSample {
   return {
@@ -44,10 +47,100 @@ describe('stealth engine', () => {
     const moved = stepDive(start, tick);
     expect(moved).not.toBe(start);
     expect(start).toEqual(original);
-    expect(moved.player.x).toBeCloseTo(24 / Math.sqrt(2));
-    expect(moved.player.y).toBeCloseTo(24 / Math.sqrt(2));
+    expect(moved.player.x).toBeCloseTo(68 / Math.sqrt(2));
+    expect(moved.player.y).toBeCloseTo(68 / Math.sqrt(2));
+    expect(moved.velocity).toEqual({ x: 68 / Math.sqrt(2), y: 68 / Math.sqrt(2) });
     expect(moved.elapsedMs).toBe(1000);
     expect(moved.opticalHint).toBe('Fixture hint');
+  });
+
+  it('applies flank boost only while steering, trading oxygen and signature for speed', () => {
+    expect(MOVE_PER_SECOND).toBe(68);
+    expect(BOOST_SPEED_MULTIPLIER).toBe(1.62);
+    const initial = createDive();
+    const move = { x: 1, y: 0 };
+    const cruise = stepDive(initial, input(1000, { move }));
+    const flank = stepDive(initial, input(1000, { move, boost: true }));
+    expect(cruise).toMatchObject({ boosting: false, ringR: 30 });
+    expect(cruise.player.x).toBeCloseTo(68);
+    expect(flank).toMatchObject({ boosting: true, ringR: 68, velocity: { x: 68 * 1.62, y: 0 } });
+    expect(flank.player.x).toBeCloseTo(68 * 1.62);
+    expect(cruise.oxygen).toBeCloseTo(99.46);
+    expect(flank.oxygen).toBeCloseTo(98.91);
+    const stopped = stepDive(flank, input(2000, { boost: true }));
+    expect(stopped).toMatchObject({ boosting: false, ringR: 30, player: flank.player, velocity: { x: 0, y: 0 } });
+    expect(stopped.oxygen).toBeCloseTo(flank.oxygen - 0.54);
+  });
+
+  it('creates fresh deterministic features inside the canyon with a clear spawn and mine-free centerline', () => {
+    const world = createWorldFeatures();
+    expect(world).toEqual(createWorldFeatures());
+    expect(world.mines).not.toBe(createWorldFeatures().mines);
+    expect(world.mines.reduce((counts, mine) => {
+      counts[sectorAt(mine.x) - 1]!++;
+      return counts;
+    }, [0, 0, 0])).toEqual([2, 3, 4]);
+    expect(world.oxygenVents).toHaveLength(4);
+    expect(world.thermalPlumes).toHaveLength(4);
+    const features = [...world.mines, ...world.oxygenVents, ...world.thermalPlumes];
+    expect(new Set(features.map(({ id }) => id)).size).toBe(features.length);
+    for (const { x, y, radius } of features) {
+      expect(x - radius - 8).toBeGreaterThanOrEqual(240);
+      expect(Math.abs(y - centerY(x)) + radius).toBeLessThan(halfWidth(sectorAt(x)));
+    }
+    for (const mine of world.mines) {
+      for (let x = mine.x - mine.radius - 8; x <= mine.x + mine.radius + 8; x += 1) {
+        expect(Math.hypot(x - mine.x, centerY(x) - mine.y)).toBeGreaterThan(mine.radius + 8);
+      }
+    }
+    for (const { x, y } of world.oxygenVents) {
+      expect(Math.abs(y - centerY(x))).toBeGreaterThanOrEqual(45);
+      expect(Math.abs(y - centerY(x))).toBeLessThanOrEqual(65);
+    }
+    for (const plume of world.thermalPlumes) expect(plume.radius).toBe(58);
+  });
+
+  it('collects an oxygen vent once at contact, adds 25 oxygen and caps it at 100', () => {
+    const vent = Object.freeze({ id: 'vent', x: 80, y: 0, radius: 12, collected: false });
+    const start = { ...createDive(), player: { x: 60, y: 0 }, oxygen: 64, oxygenVents: [vent] };
+    const picked = stepDive(start, input(50));
+    expect(picked).toMatchObject({ lastPickupMs: 50, oxygenVents: [{ collected: true }] });
+    expect(picked.oxygen).toBeCloseTo(89 - 0.54 * 0.05);
+    expect(start.oxygenVents[0]?.collected).toBe(false);
+    const again = stepDive(picked, input(100));
+    expect(again.lastPickupMs).toBe(50);
+    expect(again.oxygen).toBeCloseTo(picked.oxygen - 0.54 * 0.05);
+    expect(stepDive({ ...start, oxygen: 91 }, input(50)).oxygen).toBe(100);
+  });
+
+  it('attenuates the signature only inside a thermal plume, applying the minimum after masking', () => {
+    const sensor = sample(50, { deltaBpm: 18 });
+    const plume = { id: 'plume', x: 130, y: 0, radius: 58 };
+    const start = { ...createDive(), player: { x: 71, y: 0 }, thermalPlumes: [plume] };
+    expect(stepDive(start, input(50, { sensor }))).toMatchObject({ inThermalPlume: false, ringR: 84 });
+    const move = { x: 1, y: 0 };
+    const entered = stepDive(start, input(50, { sensor, move }));
+    expect(entered).toMatchObject({ inThermalPlume: true, ringR: 42 });
+    expect(stepDive(entered, input(100))).toMatchObject({ inThermalPlume: true, ringR: 18 });
+    expect(stepDive(start, input(50, { sensor, move, boost: true }))).toMatchObject({ inThermalPlume: true, ringR: 61 });
+    expect(stepDive(entered, input(100, { move: { x: -1, y: 0 } }))).toMatchObject({ inThermalPlume: false, ringR: 30 });
+  });
+
+  it('triggers each touched mine only once and breaches when the third plate is lost', () => {
+    const mines = [100, 120, 140].map((x) => Object.freeze({ id: `mine-${x}`, x, y: 0, radius: 10, triggered: false }));
+    let state: DiveState = { ...createDive(), mines, player: { x: 82, y: 0 } };
+    expect(state).toMatchObject({ hull: 3, maxHull: 3, hullFlashUntilMs: 0 });
+    state = stepDive(state, input(50));
+    expect(state).toMatchObject({ hull: 2, hullFlashUntilMs: 1250, outcome: null });
+    expect(state.mines.map(({ triggered }) => triggered)).toEqual([true, false, false]);
+    state = stepDive(state, input(100));
+    expect(state).toMatchObject({ hull: 2, hullFlashUntilMs: 1250 });
+    state = stepDive({ ...state, player: { x: 102, y: 0 } }, input(150));
+    expect(state).toMatchObject({ hull: 1, hullFlashUntilMs: 1350, outcome: null });
+    state = stepDive({ ...state, player: { x: 122, y: 0 } }, input(200));
+    expect(state).toMatchObject({ hull: 0, hullFlashUntilMs: 1400, outcome: 'HULL_BREACH', status: 'DEBRIEF' });
+    expect(state.mines.every(({ triggered }) => triggered)).toBe(true);
+    expect(mines.every(({ triggered }) => !triggered)).toBe(true);
   });
 
   it('sets sector boundaries facing positive x and spawns the next sector predator', () => {
@@ -103,7 +196,7 @@ describe('stealth engine', () => {
     const current = sample(0);
     let dive = stepDive(createDive(), input(0, { sensor: current }));
     dive = stepDive(dive, input(100, { sensor: current, move: { x: 1, y: 0 } }));
-    expect(dive.player.x).toBeCloseTo(2.4);
+    expect(dive.player.x).toBeCloseTo(6.8);
     const before = stepDive(dive, input(3000, { sensor: current }));
     const pause = stepDive(before, input(3001, { sensor: current }));
     expect(pause).toMatchObject({
@@ -115,7 +208,7 @@ describe('stealth engine', () => {
     expect(resume).toMatchObject({ status: 'ACTIVE_DIVE', elapsedMs: pause.elapsedMs, player: before.player });
     const next = stepDive(resume, input(3150, { sensor: sample(3100), move: { x: 1, y: 0 } }));
     expect(next.elapsedMs).toBe(3050);
-    expect(next.player.x).toBeCloseTo(3.6);
+    expect(next.player.x).toBeCloseTo(10.2);
   });
 
   it('pauses on a long tick gap even when a new sample accompanies it', () => {
@@ -150,9 +243,13 @@ describe('stealth engine', () => {
     dive = stepDive(dive, input(150, { sensor: whisper }));
     expect(dive.echo).toEqual(echo);
     for (let nowMs = 200; nowMs <= 5100; nowMs += 50) {
-      dive = stepDive(dive, input(nowMs, { sensor: sample(nowMs, { respiratoryLockPaused: true }) }));
+      dive = stepDive(dive, input(nowMs, {
+        move: { x: -1, y: 0 },
+        sensor: sample(nowMs, { respiratoryLockPaused: true }),
+      }));
       if (nowMs === 5050) expect(dive.echo).toEqual(echo);
     }
+    expect(dive.status).toBe('ACTIVE_DIVE');
     expect(dive.echo).toBeNull();
   });
 
@@ -183,8 +280,8 @@ describe('stealth engine', () => {
       input(50, { move: { x: 1, y: 0 } }));
     const collision = stepDive({ ...start, predator: { ...start.predator, x: 0, y: 18 } }, input(0));
 
-    expect(wall).toMatchObject({ status: 'DEBRIEF', outcome: 'HULL_BREACH', player: { x: 3000 } });
-    expect(collision).toMatchObject({ status: 'DEBRIEF', outcome: 'HULL_BREACH' });
+    expect(wall).toMatchObject({ status: 'DEBRIEF', outcome: 'HULL_BREACH', hull: 0, player: { x: 3000 } });
+    expect(collision).toMatchObject({ status: 'DEBRIEF', outcome: 'HULL_BREACH', hull: 0 });
     expect(stepDive(wall, input(100))).toBe(wall);
     expect(createDive(100)).toMatchObject({
       nowMs: 100, lastSampleMs: null, elapsedMs: 0, status: 'ACTIVE_DIVE', outcome: null, oxygen: 100,
@@ -219,20 +316,21 @@ describe('stealth engine', () => {
     expect(state.status).toBe('ACTIVE_DIVE');
   });
 
-  it('allows calm extraction through all three sectors in 120–180 simulated seconds', () => {
+  it.each([0, -30])('allows calm extraction at centerline offset %im in 45–65 seconds without touching a mine', (offset) => {
     let state = createDive();
     const sectors = new Set<Sector>([state.sector]);
-    for (let t = 50; t <= 180_000 && state.status === 'ACTIVE_DIVE'; t += 50) {
+    for (let t = 50; t <= 65_000 && state.status === 'ACTIVE_DIVE'; t += 50) {
       const { x, y } = state.player;
       const slope = 0.56549 * Math.cos(x * Math.PI / 500);
-      const routeY = centerY(x) - 30;
+      const routeY = centerY(x) + offset;
       state = stepDive(state, input(t, { move: { x: 1, y: slope + (routeY - y) / 35 } }));
       sectors.add(state.sector);
     }
     expect([...sectors]).toEqual([1, 2, 3]);
-    expect(state).toMatchObject({ status: 'DEBRIEF', outcome: 'EXTRACTED', player: { x: 3000 } });
-    expect(state.elapsedMs).toBeGreaterThanOrEqual(120_000);
-    expect(state.elapsedMs).toBeLessThanOrEqual(180_000);
+    expect(state).toMatchObject({ status: 'DEBRIEF', outcome: 'EXTRACTED', hull: 3, player: { x: 3000 } });
+    expect(state.elapsedMs).toBeGreaterThanOrEqual(45_000);
+    expect(state.elapsedMs).toBeLessThanOrEqual(65_000);
     expect(state.oxygen).toBeGreaterThan(0);
+    expect(state.mines.every(({ triggered }) => !triggered)).toBe(true);
   });
 });
