@@ -37,11 +37,13 @@ async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'contin
   vi.stubGlobal('cancelAnimationFrame', () => {});
 
   const onLowLightChange = vi.fn();
+  const onLightStats = vi.fn();
   const onFrameBuffer = vi.fn(async (_rgba: ArrayBuffer) => {});
   const options = {
     videoEl: { videoWidth: 16, videoHeight: 16, readyState: 2, play: async () => {} } as HTMLVideoElement,
     onFrameBuffer,
     onLowLightChange,
+    onLightStats,
     onError: vi.fn(),
   };
   const pump = await startCameraPump(options);
@@ -55,13 +57,15 @@ async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'contin
     applyConstraints,
     onFrameBuffer,
     onLowLightChange,
+    onLightStats,
+    setPreset: pump.setPreset,
     setPixels: (rgba: Uint8ClampedArray) => { pixels = rgba; },
     stop: pump.stop,
     track,
   };
 }
 
-it('requests auto exposure once in low light and keeps pushing raw pixels after rejection', async () => {
+it('requests auto exposure once in low light and keeps pushing frames after rejection', async () => {
   let pixels = makeFrame(30, 210);
   const { advance, applyConstraints, onFrameBuffer, onLowLightChange, setPixels, stop, track } =
     await setupCamera(pixels);
@@ -87,7 +91,7 @@ it('requests auto exposure once in low light and keeps pushing raw pixels after 
     setPixels(pixels);
     await advance(1500);
     expect(onLowLightChange.mock.calls).toEqual([[true], [false]]);
-    expect(onFrameBuffer).toHaveBeenLastCalledWith(pixels.buffer, 16, 16, expect.any(Number));
+    expect(onFrameBuffer).toHaveBeenLastCalledWith(expect.any(ArrayBuffer), 16, 16, expect.any(Number));
 
     await advance(2000);
     expect(onLowLightChange).toHaveBeenCalledTimes(2);
@@ -101,6 +105,33 @@ it('requests auto exposure once in low light and keeps pushing raw pixels after 
     stop();
   }
   expect(track.stop).toHaveBeenCalledOnce();
+});
+
+it('reports backlighting, improves the SDK frame without altering the source, and honors raw mode', async () => {
+  const pixels = makeFrame(36, 238);
+  const { advance, onFrameBuffer, onLightStats, setPreset, stop } = await setupCamera(pixels);
+  try {
+    await advance(500);
+    for (let now = 1000; now <= 6000; now += 500) await advance(now);
+    expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({
+      backlit: true, luma: 36, bgLuma: 238, statusLabel: 'BACKLIT · SHADOW LIFT ON',
+    }));
+    const output = new Uint8ClampedArray(onFrameBuffer.mock.lastCall![0]);
+    const center = (8 * 16 + 8) * 4;
+    expect(output[center]).toBeGreaterThan(68);
+    expect(output[0]).toBeLessThanOrEqual(248);
+    expect(pixels[center]).toBe(36);
+    expect(pixels[0]).toBe(238);
+
+    setPreset('raw');
+    await advance(6500);
+    expect(onFrameBuffer).toHaveBeenLastCalledWith(pixels.buffer, 16, 16, expect.any(Number));
+    expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({
+      gain: 1, statusLabel: 'BACKLIT · USE FRONT LIGHT',
+    }));
+  } finally {
+    stop();
+  }
 });
 
 it.each([

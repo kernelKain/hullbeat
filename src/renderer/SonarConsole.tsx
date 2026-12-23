@@ -769,7 +769,7 @@ function ConsoleSession({
                   }}>
                     <option value="auto">Auto (rPPG-safe)</option>
                     <option value="lowlight">Low-Light Boost</option>
-                    <option value="contrast">High Contrast</option>
+                    <option value="contrast">High Contrast Preview</option>
                     <option value="raw">Raw Sensor</option>
                   </select>
                 </>}
@@ -877,7 +877,10 @@ function ConsoleSession({
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
           {preview && (live ? canPreview && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
             <span><i /> LIVE PIP</span>
-            <video ref={pipVideoRef} className="hb-pip-video" style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? 95) }} muted playsInline autoPlay />
+            <video ref={pipVideoRef} className="hb-pip-video"
+              style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? 95, lightStats?.backlit, lightStats?.gain) }}
+              aria-label="Mirrored live camera preview" muted playsInline autoPlay />
+            {lightStats && <span role="status">{lightStats.statusLabel}</span>}
           </div> : <SyntheticPreview />)}
           {sensorError?.recoverable && <p className="hb-sensor-banner" role="status">{sensorError.message || sensorError.code}</p>}
           {status && <div className="hb-overlay">

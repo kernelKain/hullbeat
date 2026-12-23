@@ -1,6 +1,6 @@
 import {
+  analyzeFrameLighting,
   CameraOptimizer,
-  sampleFaceRoiLuma,
   tuneCameraTrack,
   type CameraLightStats,
   type CameraPreset,
@@ -104,25 +104,32 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
     const img = ctx.getImageData(0, 0, vw, vh);
     if (nowMs - lastLightSampleMs >= LIGHT_SAMPLE_INTERVAL_MS) {
       lastLightSampleMs = nowMs;
-      const luma = sampleFaceRoiLuma(img.data, vw, vh);
-      const gain = optimizer.updateGain(luma, nowMs);
-      const dim = luma < (lowLight ? RECOVERED_LIGHT_LUMA : LOW_LIGHT_LUMA);
+      const lighting = analyzeFrameLighting(img.data, vw, vh);
+      const gain = optimizer.updateGain(lighting.faceLuma, nowMs, lighting);
+      const dim = lighting.faceLuma < (lowLight ? RECOVERED_LIGHT_LUMA : LOW_LIGHT_LUMA);
       if (dim && !exposureRequested) {
         exposureRequested = true;
         const track = stream.getVideoTracks()[0];
-        if (track) void tuneCameraTrack(track, luma, optimizer.getPreset());
+        if (track) void tuneCameraTrack(track, optimizer.getPreset());
       }
       if (dim !== lowLight) {
         lowLight = dim;
         options.onLowLightChange(dim);
       }
-      options.onLightStats?.({ luma: Math.round(luma), gain, preset: optimizer.getPreset() });
+      const preset = optimizer.getPreset();
+      options.onLightStats?.({
+        luma: Math.round(lighting.faceLuma),
+        bgLuma: Math.round(lighting.bgLuma),
+        backlit: lighting.backlit,
+        gain, preset,
+        statusLabel: lighting.backlit
+          ? preset === 'raw' ? 'BACKLIT · USE FRONT LIGHT' : 'BACKLIT · SHADOW LIFT ON'
+          : dim ? 'LOW LIGHT · USE RING LIGHT' : 'CLEAR',
+      });
     }
 
     const copy = img.data.buffer.slice(0);
-    if (optimizer.currentGain() > 1.01 || optimizer.getPreset() === 'contrast') {
-      optimizer.applyInPlace(new Uint8ClampedArray(copy));
-    }
+    optimizer.applyInPlace(new Uint8ClampedArray(copy));
 
     const rawTsUs = epochOffsetUs + Math.round(performance.now() * 1000);
     const tsUs = rawTsUs > lastTsUs ? rawTsUs : lastTsUs + 1;
@@ -149,7 +156,7 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
     setPreset: (preset: CameraPreset) => {
       optimizer.setPreset(preset);
       const track = stream.getVideoTracks()[0];
-      if (track) void tuneCameraTrack(track, lowLight ? 45 : 100, preset);
+      if (track) void tuneCameraTrack(track, preset);
     },
     stop: () => {
       if (stopped) return;

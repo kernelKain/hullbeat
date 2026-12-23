@@ -41,7 +41,6 @@
 }
 .equalization-video, .equalization-guide { position: absolute; inset: 0; width: 100%; height: 100%; }
 .equalization-video { object-fit: contain; transform: scaleX(-1); }
-.equalization-video[data-low-light="true"] { filter: brightness(1.22) contrast(1.06); }
 .equalization-guide { pointer-events: none; fill: none; stroke-linecap: round; }
 .equalization-wireframe { stroke: #2b5547; stroke-width: 1; }
 .equalization-silhouette { stroke: #8ce8ba; stroke-width: 2.15; fill: #112b20ac; }

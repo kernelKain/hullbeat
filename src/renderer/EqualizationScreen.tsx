@@ -100,8 +100,8 @@ export function EqualizationScreen({
             <span className="equalization-source">{synthetic ? 'SYNTHETIC · CAMERA OFF' : 'LIVE · LOCAL CAMERA'}</span>
           </div>
           <div className="equalization-view">
-            {!synthetic && <video ref={videoRef} className="equalization-video" data-low-light={lowLight}
-              style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? (lowLight ? 50 : 110)) }}
+            {!synthetic && <video ref={videoRef} className="equalization-video"
+              style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? (lowLight ? 50 : 110), lightStats?.backlit, lightStats?.gain) }}
               aria-label="Mirrored live camera preview" autoPlay muted playsInline />}
             <FrameGuide synthetic={synthetic} />
             <span className="equalization-guide-label">HEAD &amp; UPPER-CHEST FRAMING GUIDE</span>
@@ -110,20 +110,21 @@ export function EqualizationScreen({
             </div>
           </div>
           {!synthetic && <div className="equalization-cam-bar">
-            <span className="equalization-luma-badge" data-low={lowLight}>
-              FACE LIGHT: {lightStats ? `${lightStats.luma}/255 · ${lightStats.gain.toFixed(2)}× GAIN` : 'CALIBRATING…'}
+            <span className="equalization-luma-badge" data-low={lowLight || lightStats?.backlit}>
+              <span role="status">{lightStats?.statusLabel ?? 'FACE LIGHT: CALIBRATING…'}</span>
+              {lightStats && ` · FACE LIGHT ${lightStats.luma}/255`}
             </span>
             {onCameraPresetChange && <label>CAM ENHANCE&nbsp;
               <select aria-label="Camera enhancement preset" value={cameraPreset}
                 onChange={(e) => onCameraPresetChange(e.currentTarget.value as CameraPreset)}>
                 <option value="auto">Auto (rPPG-safe)</option>
                 <option value="lowlight">Low-Light Boost</option>
-                <option value="contrast">High Contrast</option>
+                <option value="contrast">High Contrast Preview</option>
                 <option value="raw">Raw Sensor</option>
               </select>
             </label>}
           </div>}
-          <p className="equalization-caption">Center your face and upper chest in the guide. Auto-camera adjusts exposure &amp; contrast safely for live rPPG.</p>
+          <p className="equalization-caption">Center your face and upper chest in the guide. If the background is brighter than your face, try turning toward a light.</p>
           {synthetic && onPreviewProfile && <label className="equalization-profile">Signal profile
             <select value={previewProfile} onChange={(event) => onPreviewProfile(event.currentTarget.value === 'obscured' ? 'obscured' : 'steady')}>
               <option value="steady">Steady</option><option value="obscured">Chest Obscured</option>
