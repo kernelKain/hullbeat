@@ -61,6 +61,28 @@
 .equalization-optical-chip { bottom: 9px; right: 9px; color: #ffdc9c; overflow-wrap: anywhere; }
 .equalization-optical-chip[data-ok="true"] { color: #b8ffd8; }
 .equalization-optics .equalization-caption { padding: 8px 11px; }
+.equalization-cam-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 7px 11px;
+  border-top: 1px solid #284b3c;
+  background: #081510;
+  font: 700 10px/1.3 var(--font-mono);
+  color: #b7dcc8;
+}
+.equalization-cam-bar select {
+  background: #142c22;
+  color: #e3f5e9;
+  border: 1px solid #47745f;
+  border-radius: 2px;
+  padding: 2px 6px;
+  font: inherit;
+}
+.equalization-luma-badge { color: #9cf5cb; }
+.equalization-luma-badge[data-low="true"] { color: #ffd48a; }
 .equalization-profile {
   display: flex;
   flex-wrap: wrap;

@@ -1,49 +1,33 @@
+import {
+  CameraOptimizer,
+  sampleFaceRoiLuma,
+  tuneCameraTrack,
+  type CameraLightStats,
+  type CameraPreset,
+} from './cameraOptimizer';
+
 export interface CameraPumpOptions {
   videoEl: HTMLVideoElement;
   width?: number;
   height?: number;
   targetFps?: number;
+  preset?: CameraPreset;
   signal?: AbortSignal;
   onFrameBuffer: (rgba: ArrayBuffer, width: number, height: number, tsUs: number) => Promise<void>;
   onLowLightChange: (lowLight: boolean) => void;
+  onLightStats?: (stats: CameraLightStats) => void;
   onError: (msg: string) => void;
 }
 
 export interface CameraPumpHandle {
   stream: MediaStream;
+  setPreset: (preset: CameraPreset) => void;
   stop: () => void;
 }
 
 const LIGHT_SAMPLE_INTERVAL_MS = 500;
 const LOW_LIGHT_LUMA = 60;
 const RECOVERED_LIGHT_LUMA = 72;
-
-function sampleCenterLuma(rgba: Uint8ClampedArray, width: number, height: number): number {
-  const gridSize = 8;
-  let luma = 0;
-  for (let row = 0; row < gridSize; row += 1) {
-    const y = Math.floor((0.25 + (row + 0.5) / (2 * gridSize)) * height);
-    for (let col = 0; col < gridSize; col += 1) {
-      const x = Math.floor((0.25 + (col + 0.5) / (2 * gridSize)) * width);
-      const i = (y * width + x) * 4;
-      luma += 0.2126 * rgba[i]! + 0.7152 * rgba[i + 1]! + 0.0722 * rgba[i + 2]!;
-    }
-  }
-  return luma / (gridSize * gridSize);
-}
-
-async function tryAutoExposure(track: MediaStreamTrack): Promise<void> {
-  try {
-    const caps = track.getCapabilities?.() as MediaTrackCapabilities & { exposureMode?: string[] };
-    if (!caps?.exposureMode?.includes('continuous')) return;
-    const settings = track.getSettings?.() as MediaTrackSettings & { exposureMode?: string };
-    if (settings?.exposureMode === 'continuous') return;
-    const auto: MediaTrackConstraintSet & { exposureMode: string } = { exposureMode: 'continuous' };
-    await track.applyConstraints({ advanced: [auto] });
-  } catch {
-    // Some drivers advertise exposure controls but reject changes. Keep the preview lift.
-  }
-}
 
 export async function startCameraPump(options: CameraPumpOptions): Promise<CameraPumpHandle> {
   const width = options.width ?? 640;
@@ -98,6 +82,7 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
   let lastLightSampleMs = -Infinity;
   let lowLight: boolean | undefined;
   let exposureRequested = false;
+  const optimizer = new CameraOptimizer(options.preset ?? 'auto');
   const epochOffsetUs = Date.now() * 1000 - Math.round(performance.now() * 1000);
   let lastTsUs = 0;
 
@@ -119,19 +104,25 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
     const img = ctx.getImageData(0, 0, vw, vh);
     if (nowMs - lastLightSampleMs >= LIGHT_SAMPLE_INTERVAL_MS) {
       lastLightSampleMs = nowMs;
-      const luma = sampleCenterLuma(img.data, vw, vh);
+      const luma = sampleFaceRoiLuma(img.data, vw, vh);
+      const gain = optimizer.updateGain(luma, nowMs);
       const dim = luma < (lowLight ? RECOVERED_LIGHT_LUMA : LOW_LIGHT_LUMA);
       if (dim && !exposureRequested) {
         exposureRequested = true;
         const track = stream.getVideoTracks()[0];
-        if (track) void tryAutoExposure(track);
+        if (track) void tuneCameraTrack(track, luma, optimizer.getPreset());
       }
       if (dim !== lowLight) {
         lowLight = dim;
         options.onLowLightChange(dim);
       }
+      options.onLightStats?.({ luma: Math.round(luma), gain, preset: optimizer.getPreset() });
     }
+
     const copy = img.data.buffer.slice(0);
+    if (optimizer.currentGain() > 1.01 || optimizer.getPreset() === 'contrast') {
+      optimizer.applyInPlace(new Uint8ClampedArray(copy));
+    }
 
     const rawTsUs = epochOffsetUs + Math.round(performance.now() * 1000);
     const tsUs = rawTsUs > lastTsUs ? rawTsUs : lastTsUs + 1;
@@ -155,6 +146,11 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
 
   return {
     stream,
+    setPreset: (preset: CameraPreset) => {
+      optimizer.setPreset(preset);
+      const track = stream.getVideoTracks()[0];
+      if (track) void tuneCameraTrack(track, lowLight ? 45 : 100, preset);
+    },
     stop: () => {
       if (stopped) return;
       stopped = true;

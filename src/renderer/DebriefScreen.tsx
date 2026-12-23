@@ -84,8 +84,8 @@ export function DebriefScreen({
           </svg>
           <h1>HULLBEAT</h1><span className="manifest-badge">POST-DIVE DEBRIEF</span>
         </div>
-        <button type="button" className="manifest-bright-button" aria-label="Bright bezel" aria-pressed={bright}
-          onClick={() => setBright((value) => !value)}><Sun size={17} aria-hidden="true" /><span>Bright bezel</span></button>
+        <button type="button" className="manifest-bright-button" aria-label="Ring light fill" aria-pressed={bright}
+          onClick={() => setBright((value) => !value)}><Sun size={17} aria-hidden="true" /><span>Ring light</span></button>
       </header>
 
       <div className="debrief-content">

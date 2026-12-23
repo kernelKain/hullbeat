@@ -7,6 +7,7 @@ import type { Point } from '../engine/predatorAi';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
 import type { DiveSessionLog, SensorErrorEvent } from '../shared/contracts';
+import { previewCssFilter, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
 import { describeSensorError } from './consentHelpers';
 import { DiveRecorder } from './diveRecorder';
 import { FixtureDive, type Profile } from './fixtureDive';
@@ -135,6 +136,11 @@ export interface SonarConsoleProps {
   initialSector?: 1 | 2;
   liveVideoRef?: RefObject<HTMLVideoElement | null>;
   liveStream?: MediaStream | null;
+  cameraPreset?: CameraPreset;
+  lightStats?: CameraLightStats | null;
+  ringLight?: boolean;
+  onCameraPresetChange?: (preset: CameraPreset) => void;
+  onRingLightChange?: (on: boolean) => void;
   initialSensor?: SensorNormalizer;
   initialSample?: NormalizedSample | null;
   onAbort?: () => void;
@@ -148,7 +154,7 @@ export function SonarConsole({ mode = 'fixture', initialSector = 2, ...props }: 
 }
 
 function ConsoleSession({
-  mode, initialSector, liveVideoRef, liveStream, initialSensor, initialSample, onAbort, onComplete, onTerminal,
+  mode, initialSector, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, ringLight, onCameraPresetChange, onRingLightChange, initialSensor, initialSample, onAbort, onComplete, onTerminal,
 }: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
   const live = mode === 'live';
   const canPreview = !live || !!liveVideoRef || !!liveStream;
@@ -160,7 +166,14 @@ function ConsoleSession({
   const [preview, setPreview] = useState(false);
   const [muted, setMuted] = useState(true);
   const [musicMuted, setMusicMuted] = useState(false);
-  const [bright, setBright] = useState(false);
+  const [localRing, setLocalRing] = useState(false);
+  const bright = ringLight ?? localRing;
+  const toggleRingLight = () => {
+    audio.current?.playKeyClick('switch');
+    const next = !bright;
+    setLocalRing(next);
+    onRingLightChange?.(next);
+  };
   const [profile, setProfile] = useState<Profile>('steady');
   const [reduced, setReduced] = useState(false);
   const [systemReduced, setSystemReduced] = useState(false);
@@ -717,8 +730,8 @@ function ConsoleSession({
               onClick={() => changePause(!simulation.current.paused)}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
             <button type="button" className="hb-icon" aria-label={muted ? 'Unmute' : 'Mute'}
               title={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={toggleAudio}>{muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
-            <button type="button" className="hb-icon" aria-label="Bright bezel" aria-pressed={bright} title="Bright bezel"
-              onClick={() => { audio.current?.playKeyClick('switch'); setBright((on) => !on); }}><Sun size={17} /></button>
+            <button type="button" className="hb-icon" aria-label="Ring light fill" aria-pressed={bright} title="Studio ring-light face fill"
+              onClick={toggleRingLight}><Sun size={17} /></button>
             <button type="button" className="hb-icon" ref={manualButton} aria-label="Field manual" aria-haspopup="dialog"
               title="Field manual [H or ?]" onClick={() => changeManual(true)}><CircleHelp size={17} /></button>
             <div className="hb-settings-wrap" ref={settingsWrap}>
@@ -736,6 +749,17 @@ function ConsoleSession({
                     setProfile(next);
                   }}>
                     {PROFILES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </>}
+                {live && onCameraPresetChange && <>
+                  <label htmlFor="hb-cam-preset">Camera enhance {lightStats ? `(Light ${lightStats.luma}/255)` : ''}</label>
+                  <select id="hb-cam-preset" value={cameraPreset} onChange={(event) => {
+                    onCameraPresetChange(event.currentTarget.value as CameraPreset);
+                  }}>
+                    <option value="auto">Auto (rPPG-safe)</option>
+                    <option value="lowlight">Low-Light Boost</option>
+                    <option value="contrast">High Contrast</option>
+                    <option value="raw">Raw Sensor</option>
                   </select>
                 </>}
                 <label className="hb-motion"><input type="checkbox" checked={!musicMuted}
@@ -818,7 +842,7 @@ function ConsoleSession({
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
           {preview && (live ? canPreview && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
             <span><i /> LIVE PIP</span>
-            <video ref={pipVideoRef} className="hb-pip-video" muted playsInline autoPlay />
+            <video ref={pipVideoRef} className="hb-pip-video" style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? 95) }} muted playsInline autoPlay />
           </div> : <SyntheticPreview />)}
           {sensorError?.recoverable && <p className="hb-sensor-banner" role="status">{sensorError.message || sensorError.code}</p>}
           {status && <div className="hb-overlay">

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import type { ConsentConfig, DiveSessionLog, IpcResult, PreloadAPI, SensorErrorEvent } from '../shared/contracts';
 import { startCameraPump, type CameraPumpHandle } from './cameraCapture';
+import type { CameraLightStats, CameraPreset } from './cameraOptimizer';
 import { ConsentScreen } from './ConsentScreen';
 import { BROWSER_BRIDGE_UNAVAILABLE, classifyCameraError } from './consentHelpers';
 import { DebriefScreen } from './DebriefScreen';
@@ -46,6 +47,9 @@ export function HullbeatApp() {
   const [sensorError, setSensorError] = useState<ConsentError | null>(null);
   const [snapshot, setSnapshot] = useState(INITIAL_EQUALIZATION);
   const [lowLight, setLowLight] = useState(false);
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('auto');
+  const [lightStats, setLightStats] = useState<CameraLightStats | null>(null);
+  const [ringLight, setRingLight] = useState(false);
   const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [equalizationNotice, setEqualizationNotice] = useState<string | null>(null);
@@ -130,7 +134,7 @@ export function HullbeatApp() {
         const videoEl = captureVideoRef.current;
         if (!videoEl) throw new Error('Camera capture view unavailable.');
         const pump = await startCameraPump({
-          videoEl, width: 640, height: 480, targetFps: 30, signal: session.captureAbort.signal,
+          videoEl, width: 640, height: 480, targetFps: 30, preset: cameraPreset, signal: session.captureAbort.signal,
           onFrameBuffer: async (buffer, width, height, tsUs) => {
             if (activeSession.current !== session) return;
             const pushed = await bridge.pushFrame(buffer, width, height, tsUs);
@@ -140,6 +144,10 @@ export function HullbeatApp() {
             if (activeSession.current !== session) return;
             session.lowLight = dim;
             setLowLight(dim);
+          },
+          onLightStats: (stats) => {
+            if (activeSession.current !== session) return;
+            setLightStats(stats);
           },
           onError: () => { if (activeSession.current === session) void stopLive(RUNTIME_ERROR); },
         });
@@ -178,6 +186,7 @@ export function HullbeatApp() {
     if (!active) return;
     activeSession.current = null;
     setLiveStream(null);
+    setLightStats(null);
     setHandoff(null);
     let error = reason;
     try {
@@ -283,12 +292,21 @@ export function HullbeatApp() {
     }
   }
 
+  const changeCameraPreset = useCallback((next: CameraPreset) => {
+    setCameraPreset(next);
+    activeSession.current?.pump?.setPreset(next);
+  }, []);
+
   const capturing = starting || screen === 'EQUALIZING' || screen === 'ACTIVE_DIVE';
   return <>
     {capturing && <video ref={captureVideoRef} className="hb-hidden-capture" muted playsInline aria-hidden="true" />}
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
+      cameraPreset={cameraPreset} lightStats={lightStats} ringLight={ringLight}
+      onCameraPresetChange={changeCameraPreset} onRingLightChange={setRingLight}
       notice={equalizationNotice} onEnter={enterDive} onAbort={() => { void stopLive(); }} />}
     {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} liveStream={liveStream}
+      cameraPreset={cameraPreset} lightStats={lightStats} ringLight={ringLight}
+      onCameraPresetChange={changeCameraPreset} onRingLightChange={setRingLight}
       initialSensor={handoff.sensor} initialSample={handoff.sample} onAbort={() => { void stopLive(); }}
       onTerminal={releaseCompletedDive} onComplete={(log) => { void completeDive(log, false); }} />}
     {screen === 'OFFLINE_FIXTURE' &&

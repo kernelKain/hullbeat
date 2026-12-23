@@ -1,5 +1,5 @@
 .console-shell {
-  --bezel: clamp(16px, calc(3.333vh - 8px), 28px);
+  --bezel: clamp(10px, 1.5vh, 16px);
   --hb-ivory: #f0e6d1;
   --hb-ink: #a5c0b4;
   --hb-panel: #0c1a15;
@@ -10,12 +10,18 @@
   position: relative;
   isolation: isolate;
   overflow-x: clip;
-  background: var(--bezel-warm);
-  box-shadow: inset 0 1px 1px #fff5de, inset 0 -2px 9px #4d3d253f;
+  background: linear-gradient(180deg, #1b2a24, #0f1815);
+  box-shadow: inset 0 1px 0 #314b40, inset 0 -2px 10px #040907;
   font: 13px/1.4 var(--font-mono);
+  transition: padding 200ms ease, background-color 200ms ease;
 }
 
-.console-shell.console-bright { background: #fff2d6; }
+.console-shell.console-bright {
+  --bezel: clamp(44px, 6.8vh, 68px);
+  background: #fffaf0;
+  box-shadow: inset 0 0 36px #fff1cf, inset 0 0 4px #ffffff;
+}
+.console-shell.console-bright .hb-bezel-mark { color: #5b5241; text-shadow: none; }
 
 .console-screen {
   height: 100%;
@@ -53,9 +59,9 @@
   place-items: center;
   position: absolute;
   border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, #d4c9ad 0 22%, #ab9b7d 57%, #766751 84%);
-  border: 1px solid #695a43b8;
-  box-shadow: 0 1px 0 #fff1d6, inset 0 1px 1px #3f39265e;
+  background: radial-gradient(circle at 35% 30%, #5e786d 0 22%, #33483f 57%, #1b2822 84%);
+  border: 1px solid #101915;
+  box-shadow: 0 1px 0 #425f52, inset 0 1px 1px #090e0c;
   transform: translate(-50%, -50%) rotate(var(--screw-angle, 24deg));
 }
 
@@ -81,11 +87,11 @@
   left: max(32px, 3.3vw);
   top: calc(var(--bezel) * 0.52);
   transform: translateY(-50%);
-  color: #4c4739;
+  color: #6b8a7d;
   font-size: clamp(6px, 0.85vh, 9px);
   font-weight: 700;
   letter-spacing: 0.21em;
-  text-shadow: 0 1px #ffefd2a3;
+  text-shadow: none;
   white-space: nowrap;
 }
 
