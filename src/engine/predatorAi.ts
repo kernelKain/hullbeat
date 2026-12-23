@@ -28,7 +28,7 @@ const AMBUSH_LUNGE_MULTIPLIER = 1.28;
 const FLARE_BLIND_RANGE = 180;
 
 export function centerY(x: number): number {
-  return 90 * Math.sin(x * Math.PI / 500);
+  return 90 * Math.sin(x * Math.PI / 500) + 16 * Math.sin(x * Math.PI / 250);
 }
 
 export function spawnPredator(sector: Sector): Predator {

@@ -474,6 +474,59 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
     ctx.setLineDash([]);
     if (detailed && ping > 0) label(ctx, 'TETHERED MINE', x + r + 5, y + 4, '#ff9389');
   }
+  for (const cur of dive.currents) {
+    const x = p.x(cur.x), y = p.y(cur.y), r = cur.radius * p.scale;
+    if (!inView(x, y, r)) continue;
+    ctx.strokeStyle = '#5ce8ff45';
+    ctx.setLineDash([4, 4]);
+    circle(ctx, x, y, r);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const dir = Math.sign(cur.pushY) * Math.min(18, r * 0.45);
+    arrow(ctx, { x, y: y - dir }, { x, y: y + dir }, '#7cefff80');
+  }
+  for (const pillar of dive.rockPillars) {
+    const x = p.x(pillar.x), y = p.y(pillar.y), r = Math.max(4, pillar.radius * p.scale);
+    if (!inView(x, y, r)) continue;
+    if (pillar.kind === 'ARCH') {
+      ctx.strokeStyle = '#7ea99680';
+      ctx.setLineDash([3, 3]);
+      circle(ctx, x, y, r);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    } else {
+      ctx.fillStyle = '#163329d0';
+      ctx.strokeStyle = '#68ad90';
+      circle(ctx, x, y, r);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+  for (const gate of dive.listeningGates) {
+    const gx = p.x(gate.x);
+    if (gx < -10 || gx > w + 10) continue;
+    const hw = halfWidth(sectorAt(gate.x));
+    const top = p.y(centerY(gate.x) - hw);
+    const bot = p.y(centerY(gate.x) + hw);
+    ctx.strokeStyle = gate.unlocked ? '#4dffb888' : gate.syncProgress > 0.35 ? '#ffb84d' : '#ff5560';
+    ctx.lineWidth = gate.unlocked ? 1 : 2;
+    ctx.setLineDash(gate.unlocked ? [4, 6] : []);
+    line(ctx, gx, top, gx, bot);
+    ctx.setLineDash([]);
+    ctx.lineWidth = 1;
+    if (detailed && !gate.unlocked) label(ctx, 'LISTENING GATE', gx + 5, (top + bot) * 0.5, '#ff8e96');
+  }
+  for (const cache of dive.resonanceCaches) {
+    if (cache.unlocked) continue;
+    const x = p.x(cache.x), y = p.y(cache.y);
+    if (!inView(x, y, 14)) continue;
+    ctx.strokeStyle = '#e0a6ff';
+    ctx.fillStyle = '#c678ff38';
+    circle(ctx, x, y, 6);
+    ctx.fill();
+    ctx.stroke();
+    if (detailed) label(ctx, 'VOICE CACHE', x + 9, y + 3, '#e0a6ff');
+  }
   for (const pod of dive.salvagePods) {
     if (pod.collected) continue;
     const x = p.x(pod.x), y = p.y(pod.y);

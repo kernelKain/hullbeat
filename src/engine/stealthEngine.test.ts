@@ -441,4 +441,36 @@ describe('stealth engine', () => {
     expect(again.hull).toBe(2);
     expect(again.torpedoAmmo).toBe(2);
   });
+  it("populates deterministic interior rock pillars/arches and hydrothermal cross-currents across all 3 sectors", () => {
+    const world = createWorldFeatures();
+    expect(world.rockPillars.length).toBeGreaterThanOrEqual(9);
+    expect(world.currents).toHaveLength(3);
+    for (const pillar of world.rockPillars) {
+      expect(Math.abs(pillar.y - centerY(pillar.x)) + pillar.radius).toBeLessThan(halfWidth(sectorAt(pillar.x)));
+    }
+  });
+
+  it("slides smoothly around solid rock pillars and tracks smooth heading and bank angles", () => {
+    const pillar = { id: "test-spire", x: 120, y: 0, radius: 22, kind: "SPIRE" as const };
+    let state: DiveState = { ...createDive(), rockPillars: [pillar], player: { x: 82, y: 12 } };
+    for (let t = 50; t <= 500; t += 50) {
+      state = stepDive(state, input(t, { move: { x: 1, y: 0.4 } }));
+    }
+    expect(Math.hypot(state.player.x - pillar.x, state.player.y - pillar.y)).toBeGreaterThanOrEqual(pillar.radius + 7.5);
+    expect(state.hull).toBe(3);
+    expect(state.headingRad).toBeGreaterThan(0);
+    expect(Math.abs(state.bankRad)).toBeGreaterThan(0.01);
+  });
+
+  it("applies hydrothermal cross-currents laterally and dampens drift by 75% under Silent Ballast", () => {
+    const current = { id: "cur-test", x: 100, y: 0, radius: 70, pushY: 42 };
+    const base = { ...createDive(), currents: [current], player: { x: 100, y: 0 } };
+    const unstabilized = stepDive(base, input(500, { move: { x: 0, y: 0 } }));
+    const stabilized = stepDive(
+      { ...base, calmSync: 0.9, silentBallastActive: true },
+      input(500, { move: { x: 0, y: 0 }, breathBpm: 12, breathTrace: [0, 0.3, 0.6, 0.9] }),
+    );
+    expect(unstabilized.player.y).toBeGreaterThan(5);
+    expect(stabilized.player.y).toBeLessThan(unstabilized.player.y * 0.4);
+  });
 });

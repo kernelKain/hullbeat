@@ -31,6 +31,9 @@ export interface SeaMine { id: string; x: number; y: number; radius: number; tri
 export interface OxygenVent { id: string; x: number; y: number; radius: number; collected: boolean }
 export interface ThermalPlume { id: string; x: number; y: number; radius: number }
 export interface SalvagePod { id: string; x: number; y: number; radius: number; collected: boolean }
+export type PillarKind = 'SPIRE' | 'ARCH' | 'WRECK_HULL';
+export interface RockPillar { id: string; x: number; y: number; radius: number; kind: PillarKind }
+export interface CurrentZone { id: string; x: number; y: number; radius: number; pushY: number }
 export interface Torpedo { id: string; x: number; y: number; vx: number; vy: number; expiresMs: number }
 export interface Flare { id: string; x: number; y: number; expiresMs: number }
 export interface ExplosionEvent {
@@ -50,7 +53,10 @@ export interface DiveState {
   outcome: DiveOutcome | null;
   player: Point;
   velocity: Point;
+  headingRad: number;
+  bankRad: number;
   boosting: boolean;
+  inCurrent: boolean;
   sector: Sector;
   predator: Predator;
   oxygen: number;
@@ -62,6 +68,8 @@ export interface DiveState {
   oxygenVents: OxygenVent[];
   thermalPlumes: ThermalPlume[];
   salvagePods: SalvagePod[];
+  rockPillars: RockPillar[];
+  currents: CurrentZone[];
   torpedoes: Torpedo[];
   torpedoAmmo: number;
   maxTorpedoes: number;
@@ -145,6 +153,8 @@ export function createWorldFeatures(): {
   oxygenVents: OxygenVent[];
   thermalPlumes: ThermalPlume[];
   salvagePods: SalvagePod[];
+  rockPillars: RockPillar[];
+  currents: CurrentZone[];
 } {
   return {
     mines: ([
@@ -161,6 +171,23 @@ export function createWorldFeatures(): {
     salvagePods: ([
       [700, 48], [1640, 52], [2480, 44],
     ] as const).map(([x, offset]) => ({ id: `salvage-${x}`, x, y: centerY(x) + offset, radius: 18, collected: false })),
+    rockPillars: ([
+      [390, 54, 24, 'SPIRE'],
+      [620, -64, 22, 'ARCH'],
+      [910, 48, 26, 'SPIRE'],
+      [1150, -64, 22, 'WRECK_HULL'],
+      [1410, 52, 24, 'WRECK_HULL'],
+      [1650, -62, 22, 'ARCH'],
+      [1910, 48, 24, 'SPIRE'],
+      [2140, -59, 15, 'SPIRE'],
+      [2460, 42, 19, 'ARCH'],
+      [2780, 48, 16, 'SPIRE'],
+    ] as const).map(([x, offset, radius, kind]) => ({ id: `pillar-${x}`, x, y: centerY(x) + offset, radius, kind })),
+    currents: ([
+      [560, 58, 60, 26],
+      [1480, 54, 60, -26],
+      [2340, 34, 52, 24],
+    ] as const).map(([x, offset, radius, pushY]) => ({ id: `current-${x}`, x, y: centerY(x) + offset, radius, pushY })),
   };
 }
 
@@ -210,7 +237,10 @@ export function createDive(nowMs = 0): DiveState {
     outcome: null,
     player: { x: 0, y: 0 },
     velocity: { x: 0, y: 0 },
+    headingRad: 0,
+    bankRad: 0,
     boosting: false,
+    inCurrent: false,
     sector: 1,
     predator: spawnPredator(1),
     oxygen: 100,
@@ -322,7 +352,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   let eyeShutterEdge = Boolean(input.eyeShutterFired);
 
   let {
-    elapsedMs, player, velocity, sector, predator, oxygen, outcome,
+    elapsedMs, player, velocity, headingRad, bankRad, inCurrent, sector, predator, oxygen, outcome,
     hull, hullFlashUntilMs, inThermalPlume, mines, oxygenVents, salvagePods,
     torpedoes, torpedoAmmo, torpedoCooldownMs, torpedoNoiseUntilMs,
     flares, flareCharges, flareCooldownMs, explosions, leviathanStunMs,
@@ -393,16 +423,32 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       }
     }
 
+    let currentPushY = 0;
+    inCurrent = false;
+    for (const cur of state.currents) {
+      if (touches(player, cur)) {
+        inCurrent = true;
+        currentPushY += cur.pushY * bio.currentResistance;
+      }
+    }
+
     if (dt > 0) {
       const rate = steering ? ACCEL_RATE : DRAG_RATE;
       const blend = 1 - Math.exp(-rate * dt);
       let vx = velocity.x + (targetVx - velocity.x) * blend;
-      let vy = velocity.y + (targetVy - velocity.y) * blend;
-      if (!steering && Math.hypot(vx, vy) < STOP_SPEED_EPS) {
+      let vy = velocity.y + ((targetVy + currentPushY) - velocity.y) * blend;
+      if (!steering && !inCurrent && Math.hypot(vx, vy) < STOP_SPEED_EPS) {
         vx = 0;
         vy = 0;
       }
       velocity = { x: vx, y: vy };
+
+      const speed = Math.hypot(vx, vy);
+      const targetHeading = speed > 4 ? Math.atan2(vy, Math.max(12, Math.abs(vx))) * (vx < -6 ? -0.5 : 1) : 0;
+      const targetBank = Math.max(-0.42, Math.min(0.42, (vy / MOVE_PER_SECOND) * 0.34));
+      const orientBlend = 1 - Math.exp(-8 * dt);
+      headingRad += (targetHeading - headingRad) * orientBlend;
+      bankRad += (targetBank - bankRad) * orientBlend;
     }
 
     const prevX = player.x;
@@ -413,10 +459,25 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         velocity = { x: 0, y: velocity.y };
       }
     }
-    player = {
-      x: nextX,
-      y: player.y + velocity.y * dt,
-    };
+    let nextY = player.y + velocity.y * dt;
+    for (const pillar of state.rockPillars) {
+      if (pillar.kind === 'ARCH') continue;
+      const dx = nextX - pillar.x;
+      const dy = nextY - pillar.y;
+      const minDist = pillar.radius + PLAYER_RADIUS;
+      const dist = Math.hypot(dx, dy);
+      if (dist < minDist) {
+        const nx = dist > 0.001 ? dx / dist : -1;
+        const ny = dist > 0.001 ? dy / dist : 0;
+        nextX = Math.max(0, Math.min(BEACON_X, pillar.x + nx * minDist));
+        nextY = pillar.y + ny * minDist;
+        const vn = velocity.x * nx + velocity.y * ny;
+        if (vn < 0) {
+          velocity = { x: velocity.x - vn * nx, y: velocity.y - vn * ny };
+        }
+      }
+    }
+    player = { x: nextX, y: nextY };
 
     bio = stepBiometricGameplay(bio, {
       dtMs,
@@ -604,7 +665,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     outcome,
     player,
     velocity,
+    headingRad,
+    bankRad,
     boosting,
+    inCurrent,
     sector,
     predator,
     oxygen,
@@ -616,6 +680,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     oxygenVents,
     thermalPlumes: state.thermalPlumes,
     salvagePods,
+    rockPillars: state.rockPillars,
+    currents: state.currents,
     torpedoes,
     torpedoAmmo,
     maxTorpedoes: state.maxTorpedoes,
