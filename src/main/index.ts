@@ -7,6 +7,7 @@ import {
   type SensorErrorEvent,
   type SessionStartInfo,
 } from '../shared/contracts';
+import { DiveStore } from './diveStore';
 import { SensorBridge } from './sensorBridge';
 
 let mainWindow: BrowserWindow | null = null;
@@ -76,6 +77,8 @@ const sensorBridge = new SensorBridge({
 });
 
 function registerIpcHandlers(): void {
+  const diveStore = new DiveStore(path.join(app.getPath('userData'), 'dives'));
+
   ipcMain.handle(
     IPC_CHANNELS.START_SESSION,
     async (_event, cfg: unknown): Promise<IpcResult<SessionStartInfo>> => {
@@ -109,21 +112,10 @@ function registerIpcHandlers(): void {
     },
   );
 
-  ipcMain.handle(IPC_CHANNELS.LIST_LOCAL_LOG_COUNT, async (): Promise<IpcResult<number>> => ({
-    ok: true,
-    data: 0,
-  }));
-
-  ipcMain.handle(IPC_CHANNELS.DELETE_ALL_LOCAL_LOGS, async (): Promise<IpcResult<number>> => ({
-    ok: true,
-    data: 0,
-  }));
-
-  ipcMain.handle(IPC_CHANNELS.EXPORT_DIVE, async () => ({
-    ok: false,
-    code: 'STORAGE_ERROR' as const,
-    message: 'Local dive store is wired in Step S7/S10.',
-  }));
+  ipcMain.handle(IPC_CHANNELS.LIST_LOCAL_LOG_COUNT, () => diveStore.listLocalLogCount());
+  ipcMain.handle(IPC_CHANNELS.DELETE_ALL_LOCAL_LOGS, () => diveStore.deleteAllLocalLogs());
+  ipcMain.handle(IPC_CHANNELS.EXPORT_DIVE, (_event, json: unknown, pngDataUrl: unknown) =>
+    diveStore.exportDive(json, pngDataUrl));
 }
 
 function configureSecurity(isDev: boolean): void {

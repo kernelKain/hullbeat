@@ -393,6 +393,7 @@ function ConsoleSession({
                 </div> : <div className="hb-settings-actions">
                   <button type="button" onClick={() => restart(1)}><Play size={15} /> Start full dive</button>
                   <button type="button" onClick={() => restart(2)}><RotateCcw size={15} /> Reset preview</button>
+                  {onAbort && <button type="button" onClick={onAbort}><X size={15} /> Return to consent</button>}
                 </div>}
                 <p>Render: {fps} FPS · {live ? 'Live IPC' : 'Fixture (camera off)'}</p>
               </section>}
