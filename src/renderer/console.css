@@ -159,6 +159,12 @@
   background: currentColor;
 }
 
+.hb-fixture.hb-live {
+  border-color: #438369;
+  color: #a7f9cc;
+  background: #142d23;
+}
+
 .hb-attribution {
   min-width: 0;
   justify-content: center;
@@ -326,6 +332,29 @@
 .hb-synthetic span { display: inline-flex; align-items: center; gap: 5px; color: #f5c78f; font-size: 9px; }
 .hb-synthetic svg { display: block; width: 100%; fill: none; stroke: #8de9bd; stroke-width: 1; }
 .hb-synthetic .hb-preview-grid { stroke: #284c3d; }
+.hb-live-pip span { color: #a7f9cc; }
+.hb-pip-video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: contain;
+  margin-top: 4px;
+  background: #020b07;
+  transform: scaleX(-1);
+}
+.hb-sensor-banner {
+  position: absolute;
+  inset: auto clamp(14px, 1.7vw, 33px) clamp(41px, 5.4vh, 62px);
+  z-index: 4;
+  width: fit-content;
+  max-width: calc(100% - 28px);
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid #996c3e;
+  background: #291e12;
+  color: #ffd095;
+  overflow-wrap: anywhere;
+}
 .hb-overlay {
   position: absolute;
   inset: 0;

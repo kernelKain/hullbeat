@@ -3,6 +3,7 @@ import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormali
 import { ShutterDetector } from '../engine/shutterDetector';
 import { createDive, stepDive, type DiveState } from '../engine/stealthEngine';
 import { MAX_TRACE_SAMPLES, type BiometricFrame } from '../shared/contracts';
+import type { DiveSession } from './liveDive';
 
 export type Profile = 'steady' | 'stress' | 'degraded' | 'stale';
 
@@ -56,7 +57,7 @@ function signal(monoMs: number, seq: number, profile: Profile, isTalking: boolea
   };
 }
 
-export class FixtureDive {
+export class FixtureDive implements DiveSession {
   profile: Profile = 'steady';
   paused = false;
   private now = START_MS;

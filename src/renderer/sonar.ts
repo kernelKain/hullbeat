@@ -178,8 +178,8 @@ function drawLand(
   ctx.stroke(shore);
 }
 
-function reticle(
-  ctx: CanvasRenderingContext2D, x: number, y: number, r: number, scale: number, time: number, reduced: boolean,
+function sweepBeam(
+  ctx: CanvasRenderingContext2D, x: number, y: number, r: number, time: number, reduced: boolean,
 ) {
   const sweep = reduced ? -0.76 : time * 0.72;
   ctx.save();
@@ -199,20 +199,38 @@ function reticle(
   ctx.strokeStyle = '#8dffc293';
   line(ctx, x, y, x + Math.cos(sweep) * r, y + Math.sin(sweep) * r);
   ctx.restore();
+}
 
-  ctx.lineWidth = 1;
+interface ReticleCache {
+  w: number;
+  h: number;
+  innerRings: Path2D;
+  outerRing: Path2D;
+  crosshair: Path2D;
+  minorTicks: Path2D;
+  majorTicks: Path2D;
+  labels: Array<{ text: string; x: number; y: number }>;
+  water: CanvasGradient;
+}
+let reticleCache: ReticleCache | null = null;
+
+function ensureReticleCache(ctx: CanvasRenderingContext2D, w: number, h: number, r: number, scale: number): ReticleCache {
+  if (reticleCache?.w === w && reticleCache.h === h) return reticleCache;
+  const x = w * 0.36;
+  const y = h * 0.50;
+  const innerRings = new Path2D();
+  const outerRing = new Path2D();
+  const labels: Array<{ text: string; x: number; y: number }> = [];
   for (let i = 1; i <= 4; i += 1) {
     const rr = r * i / 4;
-    circle(ctx, x, y, rr);
-    ctx.strokeStyle = i === 4 ? '#7be7b783' : '#61c89b53';
-    ctx.stroke();
-    if (i > 1 && r > 100) label(ctx, `${Math.round(rr / scale)}`, x + rr * 0.72 + 3, y + rr * 0.70, '#85bcaa');
+    const target = i === 4 ? outerRing : innerRings;
+    target.moveTo(x + rr, y);
+    target.arc(x, y, rr, 0, TAU);
+    if (i > 1 && r > 100) labels.push({ text: `${Math.round(rr / scale)}`, x: x + rr * 0.72 + 3, y: y + rr * 0.70 });
   }
-  ctx.strokeStyle = '#80d8b480';
-  ctx.setLineDash([3, 6]);
-  line(ctx, x - r, y, x + r, y);
-  line(ctx, x, y - r, x, y + r);
-  ctx.setLineDash([]);
+  const crosshair = new Path2D();
+  crosshair.moveTo(x - r, y); crosshair.lineTo(x + r, y);
+  crosshair.moveTo(x, y - r); crosshair.lineTo(x, y + r);
   const majorTicks = new Path2D();
   const minorTicks = new Path2D();
   for (let deg = 0; deg < 360; deg += 3) {
@@ -224,10 +242,29 @@ function reticle(
     target.moveTo(x + (r - len) * cos, y + (r - len) * sin);
     target.lineTo(x + r * cos, y + r * sin);
   }
+  const water = ctx.createRadialGradient(x, y, 0, x, y, Math.max(w, h) * 0.82);
+  water.addColorStop(0, '#102a21');
+  water.addColorStop(0.52, '#0b1e18');
+  water.addColorStop(1, '#05100d');
+  reticleCache = { w, h, innerRings, outerRing, crosshair, minorTicks, majorTicks, labels, water };
+  return reticleCache;
+}
+
+function drawReticle(ctx: CanvasRenderingContext2D, cache: ReticleCache) {
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = '#61c89b53';
+  ctx.stroke(cache.innerRings);
+  ctx.strokeStyle = '#7be7b783';
+  ctx.stroke(cache.outerRing);
+  for (const item of cache.labels) label(ctx, item.text, item.x, item.y, '#85bcaa');
+  ctx.strokeStyle = '#80d8b480';
+  ctx.setLineDash([3, 6]);
+  ctx.stroke(cache.crosshair);
+  ctx.setLineDash([]);
   ctx.strokeStyle = '#68ca9a74';
-  ctx.stroke(minorTicks);
+  ctx.stroke(cache.minorTicks);
   ctx.strokeStyle = '#a1f1cfaf';
-  ctx.stroke(majorTicks);
+  ctx.stroke(cache.majorTicks);
 }
 
 function acoustic(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number, color: string) {
@@ -403,17 +440,16 @@ export function drawSonar(
   const t = reduced ? 0 : view.timeMs / 1000;
   const ping = Math.max(0, Math.min(1, (dive.pingUntilMs - dive.elapsedMs) / 4000));
   const wallPulse = ping ? 0.5 + ping * 0.5 : 0;
+  const radius = Math.min(h * 0.42, w * 0.46);
   ctx.save();
-  const water = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h) * 0.82);
-  water.addColorStop(0, '#102a21');
-  water.addColorStop(0.52, '#0b1e18');
-  water.addColorStop(1, '#05100d');
-  ctx.fillStyle = water;
+  const cached = ensureReticleCache(ctx, w, h, radius, scale);
+  ctx.fillStyle = cached.water;
   ctx.fillRect(0, 0, w, h);
   grid(ctx, w, h, p, dive.player, t);
   drawLand(ctx, w, h, p, dive.player, -1, wallPulse);
   drawLand(ctx, w, h, p, dive.player, 1, wallPulse);
-  reticle(ctx, cx, cy, Math.min(h * 0.42, w * 0.46), scale, t, reduced);
+  sweepBeam(ctx, cx, cy, radius, t, reduced);
+  drawReticle(ctx, cached);
   acoustic(ctx, cx, cy, dive.ringR * scale, dive.cabinNoise ? AMBER : MINT);
 
   if (ping && !reduced) {

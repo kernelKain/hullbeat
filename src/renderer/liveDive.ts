@@ -1,0 +1,152 @@
+import { spawnPredator, type Point } from '../engine/predatorAi';
+import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
+import { ShutterDetector } from '../engine/shutterDetector';
+import { createDive, stepDive } from '../engine/stealthEngine';
+import { SENSOR_STALE_MS, type BiometricFrame } from '../shared/contracts';
+import type { ConsoleFrame } from './fixtureDive';
+
+export interface DiveSession {
+  paused: boolean;
+  ping(): void;
+  whisper(): void;
+  tick(dtMs: number, move: Point): ConsoleFrame;
+}
+
+const EMPTY_FRAME: BiometricFrame = {
+  seq: 0, monoMs: 0, pulseBpm: null, pulseConf: 0, pulseStable: false, ppgTrace: [],
+  breathBpm: null, breathConf: 0, breathStable: false, breathTrace: [], isTalking: false,
+  isBlinking: false, earScore: null, opticalCode: 0, opticalHint: '', sensorMode: 'IDLE',
+};
+
+export class LiveDive implements DiveSession {
+  private held = false;
+  private nowMs = 0;
+  private lastArrivalNowMs: number | null = null;
+  private lastShutterMs = -Infinity;
+  private cooldownUntilMs = 0;
+  private readonly sensor = new SensorNormalizer();
+  private readonly shutter = new ShutterDetector();
+  private normalized: NormalizedSample | null = null;
+  private frame = EMPTY_FRAME;
+  private pendingWhisperStarted = false;
+  private pendingPingFired = false;
+  private pendingSpace = false;
+  private view: ConsoleFrame;
+
+  constructor(sector: 1 | 2 = 1) {
+    const initial = createDive();
+    const dive = sector === 2
+      ? { ...initial, sector, player: { x: 1230, y: 90 }, predator: spawnPredator(2) }
+      : initial;
+    this.view = { dive, frame: this.frame, deltaBpm: null, cooldownMs: 0, timeMs: 0 };
+  }
+
+  get paused() { return this.held; }
+
+  set paused(value: boolean) {
+    this.held = value;
+    if (value) this.clearEdges();
+  }
+
+  pushFrame(frame: BiometricFrame): void {
+    const normalized = this.sensor.update(frame);
+    if (!normalized) return;
+    this.nowMs = this.lastArrivalNowMs === null ? frame.monoMs : Math.max(this.nowMs, frame.monoMs);
+    this.lastArrivalNowMs = this.nowMs;
+    this.normalized = normalized;
+    this.frame = { ...frame, sensorMode: normalized.sensorMode };
+    const shutter = this.readShutter(frame.monoMs, frame.earScore, frame.isBlinking, false);
+    if (!this.paused && !this.view.dive.outcome) {
+      this.pendingWhisperStarted ||= normalized.whisperStarted;
+      this.pendingPingFired ||= shutter?.fired ?? false;
+    }
+  }
+
+  ping(): void {
+    if (!this.paused && !this.view.dive.outcome && this.view.dive.status === 'ACTIVE_DIVE' && this.normalized) {
+      this.pendingSpace = true;
+    }
+  }
+
+  whisper(): void {}
+
+  tick(dtMs: number, move: Point): ConsoleFrame {
+    if (this.paused || this.view.dive.outcome || !Number.isFinite(dtMs) || dtMs < 0
+        || !Number.isFinite(move.x) || !Number.isFinite(move.y)) return this.view;
+
+    const until = this.nowMs + dtMs;
+    if (!Number.isFinite(until)) return this.view;
+    if (!this.normalized) {
+      this.nowMs = until;
+      const status = until > SENSOR_STALE_MS ? 'SENSOR_STALE' : 'ACTIVE_DIVE';
+      this.view = { ...this.view, timeMs: until, dive: { ...this.view.dive, status, nowMs: until } };
+      return this.view;
+    }
+
+    const rebase = this.view.dive.status === 'SENSOR_STALE' || this.view.dive.lastSampleMs === null;
+    const staleArrival = this.lastArrivalNowMs !== null && until - this.lastArrivalNowMs > SENSOR_STALE_MS;
+    if (dtMs > SENSOR_STALE_MS || staleArrival) {
+      this.advance(until, move, true);
+    } else if (rebase) {
+      this.advance(until, move, false);
+    } else {
+      do {
+        this.advance(Math.min(until, this.nowMs + 50), move, false);
+      } while (this.nowMs < until && !this.view.dive.outcome);
+    }
+    return this.view;
+  }
+
+  private readShutter(monoMs: number, earScore: number | null, isBlinking: boolean | null, spacePressed: boolean) {
+    // A keyboard edge can land ahead of the next IPC timestamp; order the shutter inputs without changing sensor time.
+    const at = Math.max(monoMs, this.lastShutterMs + 0.001);
+    const sample = this.shutter.update({ monoMs: at, earScore, isBlinking, spacePressed });
+    if (sample) {
+      this.lastShutterMs = at;
+      this.cooldownUntilMs = sample.cooldownRemainingMs > 0 ? at + sample.cooldownRemainingMs : 0;
+    }
+    return sample;
+  }
+
+  private clearEdges() {
+    this.pendingSpace = false;
+    this.pendingPingFired = false;
+    this.pendingWhisperStarted = false;
+  }
+
+  private advance(nowMs: number, move: Point, staleArrival: boolean) {
+    const sensor = this.normalized;
+    if (!sensor) return;
+    const stale = staleArrival || nowMs - sensor.monoMs > SENSOR_STALE_MS;
+    if (this.pendingSpace && !stale && nowMs >= this.cooldownUntilMs) {
+      this.pendingPingFired ||= this.readShutter(nowMs, null, null, true)?.fired ?? false;
+    }
+    const pingFired = !stale && this.pendingPingFired;
+    const whisperStarted = !stale && this.pendingWhisperStarted;
+    this.clearEdges();
+
+    const previous = this.view.dive;
+    const base = previous.status === 'SENSOR_STALE' && previous.lastSampleMs === null
+      ? nowMs
+      : previous.lastSampleMs === null ? sensor.monoMs : this.nowMs;
+    const dive = stepDive({
+      ...previous,
+      nowMs: base,
+      // The adapter owns edge deduplication. A keyboard ping need not wait for a new camera sample.
+      lastSampleMs: pingFired && previous.status === 'ACTIVE_DIVE' ? null : previous.lastSampleMs,
+    }, {
+      nowMs,
+      move,
+      sensor: { ...sensor, whisperStarted },
+      breathTrace: this.frame.breathTrace,
+      opticalHint: this.frame.opticalHint,
+      pingFired,
+      error: staleArrival ? { code: 'SENSOR_STALE', message: 'Signal lost', recoverable: true, monoMs: nowMs } : undefined,
+    });
+    this.nowMs = nowMs;
+    this.view = {
+      dive, frame: this.frame, deltaBpm: sensor.deltaBpm, cooldownMs: Math.max(0, this.cooldownUntilMs - nowMs),
+      timeMs: dive.status === 'SENSOR_STALE' ? this.view.timeMs : nowMs,
+    };
+  }
+}

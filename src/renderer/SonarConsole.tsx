@@ -2,12 +2,14 @@ import {
   AudioLines, ChevronRight, Clock3, HeartPulse, Pause, Play, RotateCcw, ScanEye,
   SlidersHorizontal, Sun, Volume2, VolumeX, Waves, X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Point } from '../engine/predatorAi';
 import { FixtureDive, type Profile } from './fixtureDive';
+import { LiveDive, type DiveSession } from './liveDive';
 import { Oscilloscope } from './Oscilloscope';
 import { drawScope } from './scopes';
 import { drawSonar, sonarScale } from './sonar';
+import { StarterAudio } from './starterAudio';
 import { TelemetryRail, type SteerKey } from './TelemetryRail';
 import './console.css';
 
@@ -46,22 +48,6 @@ function timer(ms: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-function soundPing(audio: AudioContext | null) {
-  if (!audio || audio.state !== 'running') return;
-  const tone = audio.createOscillator();
-  const amp = audio.createGain();
-  const at = audio.currentTime;
-  tone.frequency.setValueAtTime(760, at);
-  tone.frequency.exponentialRampToValueAtTime(490, at + 0.17);
-  amp.gain.setValueAtTime(0.001, at);
-  amp.gain.exponentialRampToValueAtTime(0.055, at + 0.018);
-  amp.gain.exponentialRampToValueAtTime(0.001, at + 0.27);
-  tone.connect(amp).connect(audio.destination);
-  tone.onended = () => { tone.disconnect(); amp.disconnect(); };
-  tone.start(at);
-  tone.stop(at + 0.28);
-}
-
 function SyntheticPreview() {
   return (
     <div className="hb-synthetic" aria-label="Simulated optical preview">
@@ -78,8 +64,24 @@ function SyntheticPreview() {
   );
 }
 
-export function SonarConsole() {
-  const [initial] = useState(() => new FixtureDive());
+export interface SonarConsoleProps {
+  mode?: 'fixture' | 'live';
+  initialSector?: 1 | 2;
+  liveVideoRef?: RefObject<HTMLVideoElement | null>;
+  onAbort?: () => void;
+}
+
+export function SonarConsole({ mode = 'fixture', initialSector = 2, liveVideoRef, onAbort }: SonarConsoleProps) {
+  return <ConsoleSession key={`${mode}:${initialSector}`} mode={mode} initialSector={initialSector}
+    liveVideoRef={liveVideoRef} onAbort={onAbort} />;
+}
+
+function ConsoleSession({
+  mode, initialSector, liveVideoRef, onAbort,
+}: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
+  const live = mode === 'live';
+  const canPreview = !live || !!liveVideoRef;
+  const [initial] = useState<DiveSession>(() => live ? new LiveDive(initialSector) : new FixtureDive(initialSector));
   const [view, setView] = useState(() => initial.tick(0, { x: 0, y: 0 }));
   const [paused, setPaused] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -89,15 +91,17 @@ export function SonarConsole() {
   const [profile, setProfile] = useState<Profile>('steady');
   const [reduced, setReduced] = useState(false);
   const [systemReduced, setSystemReduced] = useState(false);
+  const [sensorError, setSensorError] = useState<string | null>(null);
+  const [fps, setFps] = useState(0);
   const simulation = useRef(initial);
   const latest = useRef(view);
   const settingsOpen = useRef(false);
-  const soundEnabled = useRef(false);
+  const fpsRef = useRef(0);
   const motion = useRef({ system: false, manual: false });
   const keys = useRef(new Map<string, SteerKey>());
   const touches = useRef(new Map<number, SteerKey>());
   const tap = useRef<{ key: SteerKey; until: number } | null>(null);
-  const audio = useRef<AudioContext | null>(null);
+  const audio = useRef<StarterAudio | null>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
   const pulseCanvas = useRef<HTMLCanvasElement>(null);
   const breathCanvas = useRef<HTMLCanvasElement>(null);
@@ -114,6 +118,7 @@ export function SonarConsole() {
   const changeSettings = useCallback((next: boolean, restoreFocus = false) => {
     settingsOpen.current = next;
     setSettings(next);
+    if (next) setFps(fpsRef.current);
     clearSteering();
     if (restoreFocus) settingsButton.current?.focus();
   }, [clearSteering]);
@@ -121,25 +126,20 @@ export function SonarConsole() {
   const changePause = useCallback((next: boolean) => {
     if (latest.current.dive.outcome) return;
     simulation.current.paused = next;
+    if (next) audio.current?.update({ nowMs: 0, pulseBpm: null, deltaBpm: null, active: false });
     clearSteering();
     setPaused(next);
   }, [clearSteering]);
 
   const toggleAudio = useCallback(() => {
-    const next = !soundEnabled.current;
-    soundEnabled.current = next;
-    setMuted(!next);
-    if (next && typeof AudioContext !== 'undefined') {
-      audio.current ??= new AudioContext();
-      void audio.current.resume().catch(() => {});
-    }
+    const player = audio.current;
+    if (!player) return;
+    player.setMuted(!player.isMuted());
+    setMuted(player.isMuted());
   }, []);
 
   const ping = useCallback(() => {
     if (latest.current.dive.status !== 'ACTIVE_DIVE') return;
-    if (soundEnabled.current && audio.current?.state === 'suspended') {
-      void audio.current.resume().catch(() => {});
-    }
     simulation.current.ping();
   }, []);
 
@@ -147,21 +147,33 @@ export function SonarConsole() {
     if (latest.current.dive.status === 'ACTIVE_DIVE') simulation.current.whisper();
   }, []);
 
-  const togglePreview = useCallback(() => { setPreview((open) => !open); }, []);
+  const togglePreview = useCallback(() => { if (canPreview) setPreview((open) => !open); }, [canPreview]);
 
   function restart(sector: 1 | 2) {
-    const next = new FixtureDive(sector);
+    const next = live ? new LiveDive(sector) : new FixtureDive(sector);
     simulation.current = next;
     latest.current = next.tick(0, { x: 0, y: 0 });
     setView(latest.current);
     setProfile('steady');
+    setSensorError(null);
     changePause(false);
     changeSettings(false, settingsOpen.current);
   }
 
   useEffect(() => {
-    if (settings) profileSelect.current?.focus();
-  }, [settings]);
+    if (settings && !live) profileSelect.current?.focus();
+  }, [settings, live]);
+
+  useEffect(() => {
+    if (!live) return;
+    const ipc = window.hullbeat;
+    if (!ipc) return;
+    const offFrame = ipc.onBiometricFrame((frame) => {
+      if (simulation.current instanceof LiveDive) simulation.current.pushFrame(frame);
+    });
+    const offError = ipc.onSensorError((error) => setSensorError(error.message || error.code));
+    return () => { offFrame(); offError(); };
+  }, [live]);
 
   useEffect(() => {
     const media = matchMedia('(prefers-reduced-motion: reduce)');
@@ -224,35 +236,43 @@ export function SonarConsole() {
   }, [changePause, changeSettings, clearSteering, ping, toggleAudio, togglePreview, whisper]);
 
   useEffect(() => {
+    const sound = new StarterAudio();
+    audio.current = sound;
     const chart = surface(mapCanvas.current);
     const pulse = surface(pulseCanvas.current);
     const breath = surface(breathCanvas.current);
     const surfaces = [chart, pulse, breath];
     let dirty = true;
+    let dpr = Math.min(2, window.devicePixelRatio || 1);
+    function resize(layer: Surface, w: number, h: number) {
+      layer.w = w;
+      layer.h = h;
+      layer.canvas.width = Math.max(1, Math.round(w * dpr));
+      layer.canvas.height = Math.max(1, Math.round(h * dpr));
+      layer.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      if (layer === chart) layer.canvas.parentElement?.style.setProperty('--scale-line', `${100 * sonarScale(w, h)}px`);
+      dirty = true;
+    }
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const layer = surfaces.find((item) => item?.canvas === entry.target);
-        if (!layer) continue;
-        const { width: w, height: h } = entry.contentRect;
-        const dpr = Math.min(2, window.devicePixelRatio || 1);
-        layer.w = w;
-        layer.h = h;
-        layer.canvas.width = Math.max(1, Math.round(w * dpr));
-        layer.canvas.height = Math.max(1, Math.round(h * dpr));
-        layer.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        if (layer === chart) {
-          layer.canvas.parentElement?.style.setProperty('--scale-line', `${100 * sonarScale(w, h)}px`);
-        }
-        dirty = true;
+        if (layer) resize(layer, entry.contentRect.width, entry.contentRect.height);
       }
     });
     for (const layer of surfaces) if (layer) observer.observe(layer.canvas);
     let animation = 0;
     let previousTime: number | null = null;
     let reactTime = -Infinity;
+    let fpsTime: number | null = null;
+    const renders: number[] = [];
     let painted: typeof latest.current | null = null;
     let lastMotion = false;
     function paint(time: number) {
+      const nextDpr = Math.min(2, window.devicePixelRatio || 1);
+      if (nextDpr !== dpr) {
+        dpr = nextDpr;
+        for (const layer of surfaces) if (layer) resize(layer, layer.w, layer.h);
+      }
       const before = latest.current;
       let x = 0;
       let y = 0;
@@ -262,21 +282,37 @@ export function SonarConsole() {
         x += AXES[direction].x;
         y += AXES[direction].y;
       }
-      const delta = previousTime === null ? 0 : Math.min(100, time - previousTime);
+      const elapsed = previousTime === null ? 0 : time - previousTime;
       previousTime = time;
-      const next = simulation.current.tick(delta, { x, y });
+      const next = simulation.current.tick(live ? elapsed : Math.min(100, elapsed), { x, y });
       latest.current = next;
-      if (soundEnabled.current && next.dive.pingUntilMs > before.dive.pingUntilMs) soundPing(audio.current);
+      sound.update({
+        nowMs: time,
+        pulseBpm: next.frame.pulseBpm,
+        deltaBpm: next.deltaBpm,
+        active: !simulation.current.paused && next.dive.status === 'ACTIVE_DIVE' && (!live || next.dive.lastSampleMs !== null),
+      });
+      if (next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing();
       const still = motion.current.manual || motion.current.system;
       if (dirty || painted !== next || still !== lastMotion) {
         const stale = next.dive.status === 'SENSOR_STALE';
-        if (chart) drawSonar(chart.ctx, chart.w, chart.h, next, still);
+        if (chart && chart.w > 0 && chart.h > 0) {
+          drawSonar(chart.ctx, chart.w, chart.h, next, still);
+          renders.push(time);
+        }
         if (pulse) drawScope(pulse.ctx, pulse.w, pulse.h, next.frame.ppgTrace, 'pulse', stale);
         if (breath) drawScope(breath.ctx, breath.w, breath.h, next.frame.breathTrace, 'breath',
           stale || next.frame.breathConf < 45 || next.dive.respiratoryLockPaused);
         dirty = false;
         painted = next;
         lastMotion = still;
+      }
+      while (renders[0] !== undefined && renders[0] <= time - 1000) renders.shift();
+      fpsRef.current = renders.length;
+      fpsTime ??= time;
+      if (time - fpsTime >= 1000) {
+        setFps(fpsRef.current);
+        fpsTime = time;
       }
       if (time - reactTime >= 100 || next.dive.status !== before.dive.status) {
         reactTime = time;
@@ -288,17 +324,17 @@ export function SonarConsole() {
     return () => {
       cancelAnimationFrame(animation);
       observer.disconnect();
-      const sound = audio.current;
       audio.current = null;
-      if (sound && sound.state !== 'closed') void sound.close().catch(() => {});
+      sound.dispose();
     };
-  }, []);
+  }, [live]);
 
   const { dive } = view;
   const title = SECTORS[dive.sector - 1];
   const lost = dive.status === 'SENSOR_STALE';
   const outcome = dive.outcome ? OUTCOMES[dive.outcome] : null;
-  const status = outcome ?? (lost ? ['SIGNAL LOST', 'Dive held. Restore a signal profile in Settings.']
+  const status = outcome ?? (lost ? ['SIGNAL LOST', live ? 'Dive held while awaiting fresh telemetry.'
+    : 'Dive held. Restore a signal profile in Settings.']
     : paused ? ['DIVE PAUSED', 'Navigation and sensors are on hold.'] : null);
 
   return (
@@ -316,9 +352,10 @@ export function SonarConsole() {
               <path d="M5 21h8l3-6 4 12 4-14 3 8h8M20 2v5m0 26v5M2 20h5m26 0h5M20 20l10-10" />
             </svg>
             <h1>HULLBEAT</h1>
-            <span className="hb-fixture" title="Synthetic signals · camera off"><i />FIXTURE</span>
+            <span className={`hb-fixture${live ? ' hb-live' : ''}`}
+              title={live ? 'Live IPC' : 'Synthetic signals · camera off'}><i />{live ? 'LIVE' : 'FIXTURE'}</span>
           </div>
-          <div className="hb-attribution" aria-label="Synthetic signal sources">
+          <div className="hb-attribution" aria-label={live ? 'Live signal sources' : 'Synthetic signal sources'}>
             {ATTESTATIONS.map(({ Icon, label, detail }) => (
               <div key={label}><Icon size={16} aria-hidden="true" /><span><b>{label}</b><small>{detail}</small></span></div>
             ))}
@@ -338,22 +375,26 @@ export function SonarConsole() {
                 <div className="hb-settings-title"><h2>Console settings</h2>
                   <button type="button" className="hb-icon" aria-label="Close settings" onClick={() => changeSettings(false, true)}><X size={16} /></button>
                 </div>
-                <label htmlFor="hb-profile">Signal profile</label>
-                <select id="hb-profile" ref={profileSelect} value={profile} onChange={(event) => {
-                  const next = event.currentTarget.value as Profile;
-                  simulation.current.profile = next;
-                  setProfile(next);
-                }}>
-                  {PROFILES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
+                {!live && <>
+                  <label htmlFor="hb-profile">Signal profile</label>
+                  <select id="hb-profile" ref={profileSelect} value={profile} onChange={(event) => {
+                    const next = event.currentTarget.value as Profile;
+                    if (simulation.current instanceof FixtureDive) simulation.current.profile = next;
+                    setProfile(next);
+                  }}>
+                    {PROFILES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                </>}
                 <label className="hb-motion"><input type="checkbox" checked={reduced || systemReduced} disabled={systemReduced}
                   onChange={(event) => { motion.current.manual = event.currentTarget.checked; setReduced(event.currentTarget.checked); }} />
                   {systemReduced ? 'Reduced motion (system)' : 'Reduced motion'}</label>
-                <div className="hb-settings-actions">
+                {live ? onAbort && <div className="hb-settings-actions">
+                  <button type="button" onClick={onAbort}><X size={15} /> End live dive</button>
+                </div> : <div className="hb-settings-actions">
                   <button type="button" onClick={() => restart(1)}><Play size={15} /> Start full dive</button>
                   <button type="button" onClick={() => restart(2)}><RotateCcw size={15} /> Reset preview</button>
-                </div>
-                <p>Synthetic signals · camera off</p>
+                </div>}
+                <p>Render: {fps} FPS · {live ? 'Live IPC' : 'Fixture (camera off)'}</p>
               </section>}
             </div>
           </div>
@@ -370,13 +411,19 @@ export function SonarConsole() {
           <div className="hb-scale" aria-hidden="true"><i />100 m</div>
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
-          {preview && <SyntheticPreview />}
+          {preview && (live ? liveVideoRef && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
+            <span><i /> LIVE PIP</span>
+            <video ref={liveVideoRef} className="hb-pip-video" muted playsInline autoPlay />
+          </div> : <SyntheticPreview />)}
+          {sensorError && <p className="hb-sensor-banner" role="status">{sensorError}</p>}
           {status && <div className="hb-overlay">
             <div className="hb-overlay-content">
               <span>{outcome ? 'DIVE REPORT' : lost ? 'SENSOR INTERRUPT' : 'COMMAND HOLD'}</span>
               <h3>{status[0]}</h3>
               <p>{status[1]}</p>
-              {outcome ? <button type="button" onClick={() => restart(1)}><RotateCcw size={16} /> Dive again</button>
+              {outcome ? live && onAbort
+                ? <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
+                : <button type="button" onClick={() => restart(1)}><RotateCcw size={16} /> Dive again</button>
                 : lost ? <button type="button" onClick={() => changeSettings(true)}><SlidersHorizontal size={16} /> Settings</button>
                   : <button type="button" onClick={() => changePause(false)}><Play size={16} /> Resume dive</button>}
             </div>
