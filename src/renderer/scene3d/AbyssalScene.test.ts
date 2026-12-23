@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CANYON_FORKS, canyonBoundsAt } from '../../engine/canyonNetwork';
 import {
-  boostFov, cameraPose, headlightIntensity, isWebGLAvailable, sectorBiomePalette, sectorFogDensity,
+  boostFov, cameraPose, createSeamountGeometry, headlightIntensity, isWebGLAvailable, sectorBiomePalette, sectorFogDensity,
   sonarWaveProgress, toWorldPosition,
 } from './AbyssalScene';
 
@@ -10,6 +11,32 @@ describe('AbyssalScene helpers', () => {
   it('maps forward to +X, lateral to +Z, and elevation to +Y', () => {
     expect(toWorldPosition({ x: 560, y: -31 }, -24)).toEqual([560, -24, -31]);
     expect(toWorldPosition({ x: 3000, y: 16 })).toEqual([3000, 0, 16]);
+  });
+
+  it('builds seamount meshes that meet the engine footprint at dive depth and rise above it', () => {
+    for (const fork of CANYON_FORKS) {
+      const geo = createSeamountGeometry(fork);
+      const positions = geo.getAttribute('position');
+      const mid = (fork.startX + fork.endX) / 2;
+      const island = canyonBoundsAt(mid).island!;
+      let top = -Infinity;
+      const edges: number[] = [];
+      for (let i = 0; i < positions.count; i += 1) {
+        const x = positions.getX(i), y = positions.getY(i), z = positions.getZ(i);
+        expect(Number.isFinite(y)).toBe(true);
+        expect(x).toBeGreaterThanOrEqual(fork.startX);
+        expect(x).toBeLessThanOrEqual(fork.endX);
+        if (x !== mid) continue;
+        top = Math.max(top, y);
+        if (y === 0) edges.push(z);
+      }
+      expect(edges).toHaveLength(2);
+      expect(Math.min(...edges)).toBeCloseTo(island.minY, 3);
+      expect(Math.max(...edges)).toBeCloseTo(island.maxY, 3);
+      expect(top).toBeGreaterThan(25);
+      expect(geo.index?.count).toBeGreaterThan(1000);
+      geo.dispose();
+    }
   });
 
   it('makes the fog denser in deeper sectors', () => {
