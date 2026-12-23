@@ -53,8 +53,8 @@ export interface DiveCheckpoint {
   torpedoAmmo: number;
   flareCharges: number;
 }
-export type PillarKind = 'SPIRE' | 'ARCH' | 'WRECK_HULL';
-export interface RockPillar { id: string; x: number; y: number; radius: number; kind: PillarKind; z?: number }
+export type PillarKind = 'SPIRE' | 'ARCH' | 'WRECK_HULL' | 'CORAL_ARCH' | 'CARGO_GANTRY' | 'FALLEN_CARGO' | 'STALACTITE' | 'MAGMA_VENT';
+export interface RockPillar { id: string; x: number; y: number; radius: number; kind: PillarKind; z?: number; halfHeight?: number }
 export interface Torpedo extends DivePosition { id: string; vx: number; vy: number; expiresMs: number }
 export interface Flare { id: string; x: number; y: number; expiresMs: number }
 export interface ExplosionEvent {
@@ -173,6 +173,29 @@ const ECHO_MS = 5000;
 const PING_MS = 4000;
 const MAX_TRACE_AMPLITUDE = 1e6;
 const MAX_HULL = 3;
+const CAMPAIGN_OBSTACLES: Record<LevelId, readonly (readonly [number, number, number, PillarKind, number, number])[]> = {
+  1: [
+    [185, 0, 19, 'CORAL_ARCH', 12, 4], [300, -25, 17, 'CORAL_ARCH', -5, 4],
+    [1200, 0, 18, 'CORAL_ARCH', 12, 4], [2310, -12, 16, 'CORAL_ARCH', -5, 4], [2980, 0, 16, 'CORAL_ARCH', 12, 4],
+  ],
+  2: [
+    [1600, 0, 24, 'CARGO_GANTRY', 11, 7], [1655, -2, 20, 'FALLEN_CARGO', -10, 6],
+    [2200, 12, 25, 'CARGO_GANTRY', 11, 7], [2260, 2, 22, 'FALLEN_CARGO', -10, 6],
+    [3705, 0, 23, 'CARGO_GANTRY', 11, 7], [3765, 0, 22, 'FALLEN_CARGO', -10, 6],
+  ],
+  3: [
+    [260, 0, 22, 'MAGMA_VENT', -10, 9], [312, 0, 20, 'STALACTITE', 15, 11],
+    [3070, 0, 21, 'MAGMA_VENT', -10, 9], [3125, 0, 20, 'STALACTITE', 15, 11],
+    [4980, 0, 19, 'MAGMA_VENT', -10, 9], [5030, 0, 19, 'STALACTITE', 15, 11],
+  ],
+};
+
+export function campaignObstacles(levelId: LevelId): RockPillar[] {
+  return CAMPAIGN_OBSTACLES[levelId].map(([x, offset, radius, kind, z, halfHeight]) => ({
+    id: `pillar-${x}`, x, y: roadFeatureY(x, offset, radius, levelId), radius, kind, z, halfHeight,
+  }));
+}
+
 export function createWorldFeatures(levelId?: LevelId): {
   mines: SeaMine[];
   supplyBeacons: SupplyBeacon[];
@@ -197,7 +220,7 @@ export function createWorldFeatures(levelId?: LevelId): {
       return { id: `supply-${x}`, x, y: roadFeatureY(x, offset, 18, levelId), radius: 18, collected: false };
     }),
     checkpointBuoys: checkpointXs.map(x => ({ id: `checkpoint-${x}`, x, y: roadFeatureY(x, 0, 26, levelId), z: 0, radius: 26 })),
-    rockPillars: ([
+    rockPillars: levelId ? campaignObstacles(levelId) : ([
       [390, 54, 24, 'SPIRE'],
       [620, -64, 22, 'ARCH'],
       [910, 48, 26, 'SPIRE'],
@@ -258,6 +281,7 @@ function clampPredator(predator: Predator, previous?: Point, levelId?: LevelId):
 }
 
 function predatorHomeX(sector: Sector, levelId?: LevelId): number {
+  if (levelId === 3 && sector === 3) return canyonLength(levelId) - 100;
   return sectorStart(sector, levelId) + canyonLength(levelId) / 6;
 }
 
@@ -546,9 +570,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       const minDist = pillar.radius + PLAYER_RADIUS;
       const dist = Math.hypot(dx, dy);
       if (dist < minDist) {
-        if (pillar.kind === 'ARCH') {
+        const halfHeight = pillar.halfHeight ?? (pillar.kind === 'ARCH' ? ARCH_HALF_HEIGHT : undefined);
+        if (halfHeight !== undefined) {
           const altitude = pillar.z ?? ARCH_ALTITUDE;
-          const clearance = ARCH_HALF_HEIGHT + PLAYER_VERTICAL_RADIUS;
+          const clearance = halfHeight + PLAYER_VERTICAL_RADIUS;
           if (Math.abs(nextZ - altitude) >= clearance) continue;
           if (Math.hypot(player.x - pillar.x, player.y - pillar.y) < minDist && Math.abs(player.z - altitude) >= clearance) {
             nextZ = altitude + Math.sign(player.z - altitude) * clearance;

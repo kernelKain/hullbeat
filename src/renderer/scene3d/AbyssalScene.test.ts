@@ -1,11 +1,61 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as THREE from 'three';
 import { CANYON_FORKS, canyonBoundsAt } from '../../engine/canyonNetwork';
+import { createWorldFeatures } from '../../engine/stealthEngine';
+import { buildLevelEnvironment } from './levelEnvironment';
+import { disposeSceneGraph, scheduleContextRelease } from './sceneResources';
 import {
   boostFov, cameraPose, createSeamountGeometry, headlightIntensity, isWebGLAvailable, sectorBiomePalette, sectorFogDensity,
   sonarWaveProgress, toWorldPosition,
 } from './AbyssalScene';
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('AbyssalScene campaign environments', () => {
+  it('builds ordered fog densities, distinct lighting rigs and landmarks that match obstacle altitude', () => {
+    const signature = ([1, 2, 3] as const).map((id) => {
+      const scene = new THREE.Scene();
+      const world = buildLevelEnvironment(scene, id);
+      const labels = [['Coral Arch', 'Warm Surface Sunbeams'], ['Fractured Ship Bow', 'Cargo Gantry'], ['Obsidian Stalactite', 'Magma Vent', 'Lava River']][id - 1]!;
+      for (const label of labels) expect(scene.getObjectByName(label)).toBeDefined();
+      const obstacles = createWorldFeatures(id).rockPillars.filter(obstacle => obstacle.halfHeight !== undefined);
+      expect(obstacles.length).toBeGreaterThan(1);
+      for (const obstacle of obstacles) {
+        const mesh = world.landmarks.get(obstacle.id);
+        expect(mesh?.position.toArray()).toEqual([obstacle.x, obstacle.z, obstacle.y]);
+        expect(mesh?.children.length).toBeGreaterThan(1);
+      }
+      const output = [world.theme.palette.fogHex, world.theme.density, world.hemi.color.getHex(), world.key.color.getHex()];
+      disposeSceneGraph(scene);
+      return output;
+    });
+    for (const column of [0, 1, 2, 3]) expect(new Set(signature.map(row => row[column])).size).toBe(3);
+    expect(signature.map(row => row[1])).toEqual(signature.map(row => row[1]).sort((a, b) => a! - b!));
+  });
+
+  it('disposes shared resources once during repeated level changes and skips context loss on a reused canvas', async () => {
+    for (const id of [1, 2, 3, 1] as const) {
+      const scene = new THREE.Scene();
+      const world = buildLevelEnvironment(scene, id);
+      const mesh = [...world.landmarks.values()][0]!.children.find(child => child instanceof THREE.Mesh) as THREE.Mesh;
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      expect(material.map).toBeInstanceOf(THREE.Texture);
+      const dispose = [mesh.geometry, material, material.map!].map(resource => vi.spyOn(resource, 'dispose'));
+      scene.add(new THREE.Mesh(mesh.geometry, material));
+      disposeSceneGraph(scene);
+      expect(scene.children).toHaveLength(0);
+      for (const released of dispose) expect(released).toHaveBeenCalledOnce();
+    }
+    const reused = vi.fn(), retired = vi.fn();
+    const canvas = {} as HTMLCanvasElement;
+    scheduleContextRelease(canvas, reused);
+    scheduleContextRelease(canvas, null);
+    scheduleContextRelease({} as HTMLCanvasElement, retired);
+    await Promise.resolve();
+    expect(reused).not.toHaveBeenCalled();
+    expect(retired).toHaveBeenCalledOnce();
+  });
+});
 
 describe('AbyssalScene helpers', () => {
   it('maps forward to +X, lateral to +Z, and elevation to +Y', () => {

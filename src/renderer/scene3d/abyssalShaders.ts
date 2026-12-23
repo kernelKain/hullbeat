@@ -3,6 +3,7 @@ import * as THREE from 'three';
 export type CausticFloorMaterial = THREE.ShaderMaterial & {
   uniforms: {
     uTime: THREE.IUniform<number>;
+    uCampaign: THREE.IUniform<number>;
     uSectorMix: THREE.IUniform<number>;
     uFogColor: THREE.IUniform<THREE.Color>;
     uFogDensity: THREE.IUniform<number>;
@@ -18,10 +19,11 @@ export type VolumetricBeamMaterial = THREE.ShaderMaterial & {
   };
 };
 
-export function createCausticFloorMaterial(): CausticFloorMaterial {
+export function createCausticFloorMaterial(campaign = 0): CausticFloorMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uTime: { value: 0 },
+      uCampaign: { value: campaign },
       uSectorMix: { value: 0 }, // 0 = Sector 1 twilight, 1 = Sector 2 shipwreck, 2 = Sector 3 volcanic
       uFogColor: { value: new THREE.Color(0x041d27) },
       uFogDensity: { value: 0.0038 },
@@ -43,6 +45,7 @@ export function createCausticFloorMaterial(): CausticFloorMaterial {
     `,
     fragmentShader: /* glsl */ `
       uniform float uTime;
+      uniform float uCampaign;
       uniform float uSectorMix;
       uniform vec3 uFogColor;
       uniform float uFogDensity;
@@ -86,6 +89,16 @@ export function createCausticFloorMaterial(): CausticFloorMaterial {
         // Subtle sonar lidar pulse sweep across seabed
         float scanLine = uScanStrength * 0.08 * (0.5 + 0.5 * sin(vWorldPos.x * 0.22 - uTime * 8.0));
         vec3 col = baseCol + accent + subLight + vec3(0.08, 0.42, 0.32) * scanLine;
+        if (uCampaign == 1.0) {
+          float ripple = sin(vWorldPos.x * 0.54 + vWorldPos.z * 0.28 + sin(vWorldPos.z * 0.14) * 2.0);
+          col = vec3(0.10, 0.105, 0.052) + vec3(0.018, 0.031, 0.014) * ripple
+              + vec3(0.38, 0.47, 0.20) * c * 0.39 + subLight;
+        } else if (uCampaign == 2.0) {
+          col = vec3(0.024, 0.036, 0.04) + vec3(0.18, 0.085, 0.027) * c * 0.28 + subLight;
+        } else if (uCampaign == 3.0) {
+          col = vec3(0.012, 0.005, 0.008) + vec3(0.05, 0.008, 0.002) * c + subLight * 0.22;
+        }
+        if (uCampaign > 0.0) col += vec3(0.08, 0.42, 0.32) * scanLine;
 
         float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vFogDepth * vFogDepth);
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
@@ -94,6 +107,33 @@ export function createCausticFloorMaterial(): CausticFloorMaterial {
     `,
     side: THREE.DoubleSide,
   }) as CausticFloorMaterial;
+}
+
+export function createLavaMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime: { value: 0 } },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      void main() {
+        float edge = 1.0 - smoothstep(0.15, 0.5, abs(vUv.y - 0.5));
+        float v = vUv.x * 29.0 - uTime * 2.6;
+        float braid = sin(v + 3.5 * sin(vUv.y * 9.0 + v * 0.21));
+        float crust = smoothstep(0.06, 0.25, abs(braid));
+        float pulse = 0.8 + 0.18 * sin(v * 0.27);
+        vec3 molten = mix(vec3(0.25, 0.009, 0.002), vec3(2.3, 0.41, 0.018), edge * (0.28 + 0.72 * crust) * pulse);
+        gl_FragColor = vec4(molten, 1.0);
+      }
+    `,
+    side: THREE.DoubleSide,
+  });
 }
 
 export function createVolumetricBeamMaterial(colorHex: number, opacity: number): VolumetricBeamMaterial {

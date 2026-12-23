@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { LevelId } from '../../engine/campaign';
 import { canyonBoundsAt, canyonForks, canyonLength } from '../../engine/canyonNetwork';
 import { centerY, type Point } from '../../engine/predatorAi';
+import { disposeSceneGraph } from './sceneResources';
 
 const TAU = Math.PI * 2;
 const FLOOR = -24;
@@ -39,22 +40,31 @@ function fishGeometry(): THREE.BufferGeometry {
 }
 
 function createSchools(root: THREE.Group, levelId?: LevelId) {
+  if (levelId === 3) return [];
   const geometry = fishGeometry();
   const material = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
   const [shelf, narrows] = canyonForks(levelId);
   const shelfX = levelId ? (shelf!.startX + shelf!.endX) / 2 : 530;
   const narrowsX = levelId ? narrows!.startX + 80 : 1340;
-  return [
+  const schools = [
     { x: 260, y: 20, color: 0x80f9c8, road: null },
     { x: shelfX, y: shelf!.northCenterY(shelfX), color: 0x75ecff, road: shelf!.northCenterY },
     { x: narrowsX, y: narrows!.southCenterY(narrowsX), color: 0xdbf6a6, road: narrows!.southCenterY },
-  ].map(({ x, y, color, road }) => {
-    const fish = new THREE.InstancedMesh(geometry, material, FISH_COUNT);
+  ];
+  if (levelId === 1) {
+    for (const [index, x] of [107, 168, 315, 810, 1180, 2240, 3040].entries()) {
+      schools.push({ x, y: centerY(x) + (index % 2 ? 21 : -34), color: index % 2 ? 0xf5d679 : 0x85ffd0, road: null });
+    }
+  }
+  const count = levelId === 1 ? 61 : levelId === 2 ? 21 : FISH_COUNT;
+  return schools.map(({ x, y, color, road }) => {
+    const fish = new THREE.InstancedMesh(geometry, material, count);
+    fish.name = 'Darting Fish School';
     fish.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     fish.frustumCulled = false;
     root.add(fish);
     const colors = new THREE.Color();
-    const members = Array.from({ length: FISH_COUNT }, (_, i) => {
+    const members = Array.from({ length: count }, (_, i) => {
       fish.setColorAt(i, colors.setHex(color).multiplyScalar(0.46 + seeded(i + x) * 0.54));
       return {
         phase: seeded(i * 7) * TAU,
@@ -69,16 +79,23 @@ function createSchools(root: THREE.Group, levelId?: LevelId) {
 }
 
 function createOctopuses(root: THREE.Group, sphere: THREE.SphereGeometry, levelId?: LevelId) {
+  if (levelId === 1 || levelId === 3) return [];
   const armsGeometry = new THREE.CylinderGeometry(0.77, 1.06, 1, 7);
   const skin = new THREE.MeshStandardMaterial({
     color: 0x965367, emissive: 0x36152f, emissiveIntensity: 0.84, roughness: 0.42, metalness: 0.15,
   });
   const eyes = glimmer(0xe691ff);
-  return canyonForks(levelId).map((fork) => {
+  const locations = canyonForks(levelId).map((fork) => {
     const x = fork.startX + (fork.endX - fork.startX) * 0.35;
     const y = fork.islandCenterY(x) + fork.islandHalfWidthAt(x) + 4;
     const elevation = 7 + fork.envelope(x) * 7;
+    return { x, y, elevation };
+  });
+  if (levelId === 2) locations.push({ x: 1535, y: centerY(1535) - 28, elevation: 5 });
+  return locations.map(({ x, y, elevation }) => {
     const head = new THREE.Group();
+    head.name = levelId === 2 ? 'Giant Wreck Octopus' : 'Octopus';
+    if (levelId === 2) head.scale.setScalar(1.9);
     root.add(head);
     const mantle = mesh(head, sphere, skin);
     mantle.scale.set(6, 6.8, 5.9);
@@ -109,6 +126,7 @@ function createOctopuses(root: THREE.Group, sphere: THREE.SphereGeometry, levelI
 }
 
 function createJellyfish(root: THREE.Group, levelId?: LevelId) {
+  if (levelId === 3) return [];
   const bell = new THREE.SphereGeometry(1, 13, 8, 0, TAU, 0, Math.PI * 0.54);
   const colors = [0x69dfec, 0xc088e8].map((color) => new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: 0.64, side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
@@ -142,6 +160,7 @@ function createJellyfish(root: THREE.Group, levelId?: LevelId) {
 }
 
 function createMantas(root: THREE.Group, sphere: THREE.SphereGeometry, levelId?: LevelId) {
+  if (levelId === 2 || levelId === 3) return [];
   const material = new THREE.MeshStandardMaterial({
     color: 0x61808e, emissive: 0x18333c, roughness: 0.64, side: THREE.DoubleSide,
   });
@@ -170,6 +189,7 @@ function createMantas(root: THREE.Group, sphere: THREE.SphereGeometry, levelId?:
 }
 
 function createKelp(root: THREE.Group, levelId?: LevelId) {
+  if (levelId === 2 || levelId === 3) return [];
   const geometry = new THREE.BufferGeometry();
   const verts: number[] = [], indices: number[] = [];
   const rows = 11;
@@ -184,19 +204,22 @@ function createKelp(root: THREE.Group, levelId?: LevelId) {
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
   const material = new THREE.MeshStandardMaterial({
-    color: 0x2a7965, emissive: 0x0b3825, roughness: 0.88, side: THREE.DoubleSide,
+    color: levelId === 1 ? 0x398d42 : 0x2a7965, emissive: 0x0b3825, roughness: 0.88, side: THREE.DoubleSide,
   });
-  return [147, 229, 312, 390, 468, 514, 561, 623, 696, 805, 923].map((baseX, i) => {
-    const x = baseX * canyonLength(levelId) / 3000;
+  const sites = levelId === 1 ? [72, 113, 149, 179, 209, 241, 267, 300, 335, 580, 650, 810, 1180, 1470, 1540, 2110, 2640, 3110]
+    : [147, 229, 312, 390, 468, 514, 561, 623, 696, 805, 923];
+  return sites.map((x, i) => {
     const bounds = canyonBoundsAt(x, levelId);
-    const y = i % 2 && bounds.island ? bounds.island.minY - 9 : bounds.minY + 12;
+    const y = levelId === 1 ? centerY(x) + (i % 2 ? 1 : -1) * (39 + i % 3 * 6)
+      : i % 2 && bounds.island ? bounds.island.minY - 9 : bounds.minY + 12;
     const group = new THREE.Group();
+    group.name = 'Swaying Kelp';
     group.position.set(x, FLOOR, y);
     root.add(group);
     const fronds = Array.from({ length: 6 }, (_, j) => {
       const frond = mesh(group, geometry, material);
       frond.position.set((j - 2.5) * 2.3, 0, (seeded(j + i) - 0.5) * 6);
-      frond.scale.set(2.1 + seeded(j * 17 + i) * 3.5, 14 + seeded(j * 41 + i) * 25, 4);
+      frond.scale.set(2.1 + seeded(j * 17 + i) * 3.5, (levelId === 1 ? 29 : 14) + seeded(j * 41 + i) * 25, 4);
       frond.rotation.y = j * 1.8;
       return frond;
     });
@@ -207,7 +230,6 @@ function createKelp(root: THREE.Group, levelId?: LevelId) {
 export class MarineLifeSystem {
   private readonly root = new THREE.Group();
   private readonly schools: ReturnType<typeof createSchools>;
-  private readonly sphere = new THREE.SphereGeometry(1, 14, 9);
   private readonly octopuses: ReturnType<typeof createOctopuses>;
   private readonly jellyfish: ReturnType<typeof createJellyfish>;
   private readonly mantas: ReturnType<typeof createMantas>;
@@ -220,10 +242,12 @@ export class MarineLifeSystem {
   private disposed = false;
 
   constructor(scene: THREE.Scene, private readonly levelId?: LevelId) {
+    const sphere = new THREE.SphereGeometry(1, 14, 9);
     this.schools = createSchools(this.root, levelId);
-    this.octopuses = createOctopuses(this.root, this.sphere, levelId);
+    this.octopuses = createOctopuses(this.root, sphere, levelId);
     this.jellyfish = createJellyfish(this.root, levelId);
-    this.mantas = createMantas(this.root, this.sphere, levelId);
+    this.mantas = createMantas(this.root, sphere, levelId);
+    if (levelId === 3) sphere.dispose();
     this.kelp = createKelp(this.root, levelId);
     this.root.name = 'marine-life';
     scene.add(this.root);
@@ -257,7 +281,7 @@ export class MarineLifeSystem {
       if (!school.fish.visible) continue;
       school.members.forEach((fish, i) => {
         const phase = t * 0.43 + fish.phase;
-        const scatter = school.scatter;
+      const scatter = school.scatter + (this.levelId === 1 && !reduced ? 0.12 * (1 + Math.sin(t * 3 + i)) : 0);
         const x = school.x + Math.sin(phase) * (fish.radius + scatter * 19) + school.awayX * scatter * 13;
         const z = (school.road?.(x) ?? school.y) + Math.cos(phase) * (fish.depth + scatter * 11) + school.awayY * scatter * 12;
         const bounds = canyonBoundsAt(x, this.levelId);
@@ -352,17 +376,7 @@ export class MarineLifeSystem {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    const geometries = new Set<THREE.BufferGeometry>();
-    const materials = new Set<THREE.Material>();
-    this.root.traverse((object) => {
-      if (object instanceof THREE.InstancedMesh) object.dispose();
-      if (!(object instanceof THREE.Mesh || object instanceof THREE.LineSegments)) return;
-      geometries.add(object.geometry);
-      for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material);
-    });
-    geometries.forEach((geometry) => geometry.dispose());
-    materials.forEach((material) => material.dispose());
+    disposeSceneGraph(this.root);
     this.root.removeFromParent();
-    this.root.clear();
   }
 }

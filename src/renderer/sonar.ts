@@ -536,12 +536,16 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
   for (const pillar of dive.rockPillars) {
     const x = p.x(pillar.x), y = p.y(pillar.y), r = Math.max(4, pillar.radius * p.scale);
     if (!inView(x, y, r)) continue;
-    if (pillar.kind === 'ARCH') {
-      ctx.strokeStyle = '#7ea99680';
+    if (pillar.kind === 'ARCH' || pillar.halfHeight !== undefined) {
+      const overhead = (pillar.z ?? 14) >= 0;
+      ctx.strokeStyle = overhead ? '#8de3cfb0' : '#e8a96cc0';
       ctx.setLineDash([3, 3]);
       circle(ctx, x, y, r);
       ctx.stroke();
       ctx.setLineDash([]);
+      if (detailed && ping > 0 && pillar.halfHeight !== undefined) {
+        label(ctx, overhead ? 'OVERHEAD' : 'LOW OBSTACLE', x + r + 4, y, overhead ? '#aaf5e0' : '#ffcb91');
+      }
     } else {
       ctx.fillStyle = '#163329d0';
       ctx.strokeStyle = '#68ad90';

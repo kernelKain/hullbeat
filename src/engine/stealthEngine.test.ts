@@ -33,6 +33,30 @@ function input(nowMs: number, overrides: Partial<DiveInput> = {}): DiveInput {
 }
 
 describe('stealth engine', () => {
+  it('requires altitude clearance under a cargo gantry and over a magma vent', () => {
+    for (const [level, openZ, blockedZ, kind] of [[2, -15, 4, 'CARGO_GANTRY'], [3, 16, -12, 'MAGMA_VENT']] as const) {
+      const dive = createDive(0, level);
+      const obstacle = dive.rockPillars.find(pillar => pillar.kind === kind)!;
+      expect(obstacle).toBeDefined();
+      const run = (z: number) => stepDive({
+        ...dive, player: { x: obstacle.x - obstacle.radius - 10, y: obstacle.y, z },
+        velocity: { x: MOVE_PER_SECOND, y: 0 }, rockPillars: [obstacle],
+      }, input(400, { move: { x: 1, y: 0 } }));
+      expect(run(openZ).player.x).toBeGreaterThan(obstacle.x - obstacle.radius);
+      expect(run(blockedZ).player.x).toBeLessThanOrEqual(obstacle.x - obstacle.radius - 7.9);
+    }
+  });
+
+  it('stations the final Caldera predator within searchlight reach of extraction', () => {
+    const dive = createDive(0, 3);
+    const before = { ...dive, sector: 2 as const, player: { x: 3490, y: centerY(3490), z: 0 } };
+    const after = stepDive(before, input(50));
+    expect(after.sector).toBe(3);
+    expect(after.predator.x).toBeGreaterThan(5000);
+    expect(after.predator.x).toBeLessThan(dive.lengthM);
+    expect(after.predator.searchlight).toBeDefined();
+  });
+
   it('moves the real extraction point and world features to the selected mission', () => {
     const shelf = createDive(0, 1);
     const caldera = createDive(0, 3);

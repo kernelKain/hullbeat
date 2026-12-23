@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { LevelId } from '../../engine/campaign';
 
 export interface ProceduralTextureSet {
   map: THREE.DataTexture;
@@ -53,10 +54,11 @@ function makeRepeatTexture(data: Uint8Array, size: number, repeatX: number, repe
   return tex;
 }
 
-export function createBasaltTextureSet(): ProceduralTextureSet {
+export function createBasaltTextureSet(levelId?: LevelId): ProceduralTextureSet {
   const size = 128;
   const colorData = new Uint8Array(size * size * 4);
   const bumpData = new Uint8Array(size * size * 4);
+  const [red, green, blue] = levelId === 1 ? [1.08, 1.02, 0.77] : levelId === 3 ? [0.68, 0.55, 0.61] : [0.88, 0.98, 1.04];
 
   for (let y = 0; y < size; y += 1) {
     const v = y / size;
@@ -72,9 +74,9 @@ export function createBasaltTextureSet(): ProceduralTextureSet {
       // Rich sculpted abyssal rock luminance so biome lighting & color tinting pop cleanly
       const base = Math.round(92 + h * 118);
       const mineralTint = crevice > 0.72 ? 22 : 0;
-      colorData[idx] = Math.min(255, Math.round(base * 0.88));
-      colorData[idx + 1] = Math.min(255, Math.round(base * 0.98 + mineralTint));
-      colorData[idx + 2] = Math.min(255, Math.round(base * 1.04 + mineralTint));
+      colorData[idx] = Math.min(255, Math.round(base * red));
+      colorData[idx + 1] = Math.min(255, Math.round(base * green + mineralTint));
+      colorData[idx + 2] = Math.min(255, Math.round(base * blue + mineralTint));
       colorData[idx + 3] = 255;
 
       const bump = Math.round(h * 255);
