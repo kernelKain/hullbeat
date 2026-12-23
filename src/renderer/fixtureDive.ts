@@ -152,6 +152,7 @@ export class FixtureDive implements DiveSession {
       boost,
       fireTorpedo,
       deployFlare,
+      breathBpm: frame.breathBpm,
       breathTrace: frame.breathTrace,
       opticalHint: frame.opticalHint,
       pingFired,

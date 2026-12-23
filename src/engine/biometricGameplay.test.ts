@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest';
+import {
+  computeBreathPhase,
+  createBiometricWorld,
+  stepBiometricGameplay,
+} from './biometricGameplay';
+
+describe('biometricGameplay', () => {
+  it('detects inhale/exhale phase and charges Bio-Calm Silent Ballast on steady slow breathing', () => {
+    const traceInhale = [0, 0.2, 0.4, 0.65, 0.85, 0.95];
+    const traceExhale = [0.95, 0.8, 0.55, 0.3, 0.1, -0.1];
+    expect(computeBreathPhase(traceInhale)).toBe('INHALE');
+    expect(computeBreathPhase(traceExhale)).toBe('EXHALE');
+
+    let world = createBiometricWorld();
+    for (let t = 0; t < 4000; t += 100) {
+      world = stepBiometricGameplay(world, {
+        dtMs: 100, nowMs: t, player: { x: 200, y: 0 },
+        deltaBpm: 2, breathBpm: 12, breathStd: 0.3, breathTrace: traceInhale,
+        sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+      });
+    }
+    expect(world.calmSync).toBeGreaterThanOrEqual(0.75);
+    expect(world.silentBallastActive).toBe(true);
+    expect(world.oxygenRegenPerSec).toBeGreaterThan(1.5);
+    expect(world.ringMultiplier).toBeLessThan(0.75);
+    expect(world.depthTrim).toBeGreaterThan(0);
+  });
+
+  it('locks Abyssal Listening Gate until player holds calm pulse or steady breath for 2.5s', () => {
+    let world = createBiometricWorld();
+    const gate = world.listeningGates[0]!;
+    // Approach with elevated pulse (+18 BPM) and ragged breathing -> stays locked
+    world = stepBiometricGameplay(world, {
+      dtMs: 500, nowMs: 1000, player: { x: gate.x - 45, y: 0 },
+      deltaBpm: 18, breathBpm: 24, breathStd: 1.4, breathTrace: [0, 1, -1, 1],
+      sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+    });
+    expect(world.listeningGates[0]!.unlocked).toBe(false);
+    expect(world.activeGateId).toBe(gate.id);
+
+    // Calm down (deltaBpm=3, steady breath) for 2.6s -> unlocks silently
+    for (let t = 1500; t <= 4200; t += 100) {
+      world = stepBiometricGameplay(world, {
+        dtMs: 100, nowMs: t, player: { x: gate.x - 45, y: 0 },
+        deltaBpm: 3, breathBpm: 12, breathStd: 0.25, breathTrace: [0.1, 0.2, 0.3, 0.4],
+        sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+      });
+    }
+    expect(world.listeningGates[0]!.unlocked).toBe(true);
+    expect(world.lastGateUnlockMs).toBeGreaterThan(0);
+  });
+
+  it('allows emergency ram bypass on a locked gate after 1.2s at the cost of an acoustic alarm burst', () => {
+    let world = createBiometricWorld();
+    const gate = world.listeningGates[0]!;
+    for (let t = 0; t < 1400; t += 100) {
+      world = stepBiometricGameplay(world, {
+        dtMs: 100, nowMs: t, player: { x: gate.x - 10, y: 0 },
+        pushingForward: true,
+        deltaBpm: 18, breathBpm: 24, breathStd: 1.5, breathTrace: [0, 1, -1, 1],
+        sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+      });
+    }
+    expect(world.listeningGates[0]!.unlocked).toBe(true);
+    expect(world.listeningGates[0]!.alarmTriggered).toBe(true);
+    expect(world.gateAlarmUntilMs).toBeGreaterThan(1300);
+  });
+
+  it('unlocks Acoustic Resonance Cache ONLY when voice (face.talking) fires within range', () => {
+    let world = createBiometricWorld();
+    const cache = world.resonanceCaches[0]!;
+    // Silent approach -> remains locked
+    world = stepBiometricGameplay(world, {
+      dtMs: 100, nowMs: 400, player: { x: cache.x - 30, y: cache.y },
+      deltaBpm: 0, breathBpm: 13, breathStd: 0.2, breathTrace: [0.1, 0.2, 0.3, 0.4],
+      sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+    });
+    expect(world.resonanceCaches[0]!.unlocked).toBe(false);
+    expect(world.cacheRewardGranted).toBe(false);
+
+    // Speak/whisper aloud -> unlocks cache & grants reward
+    world = stepBiometricGameplay(world, {
+      dtMs: 100, nowMs: 500, player: { x: cache.x - 30, y: cache.y },
+      deltaBpm: 0, breathBpm: 13, breathStd: 0.2, breathTrace: [0.1, 0.2, 0.3, 0.4],
+      sensorMode: 'FULL_TELEMETRY', talking: true, eyeShutterFired: false,
+    });
+    expect(world.resonanceCaches[0]!.unlocked).toBe(true);
+    expect(world.cacheRewardGranted).toBe(true);
+    expect(world.lastCacheUnlockMs).toBe(500);
+  });
+
+  it('grants Deep Echolocation Super-Ping (6.5s) exclusively on eye-shutter trigger', () => {
+    let world = createBiometricWorld();
+    world = stepBiometricGameplay(world, {
+      dtMs: 100, nowMs: 1000, player: { x: 400, y: 0 },
+      deltaBpm: 2, breathBpm: 13, breathStd: 0.2, breathTrace: [],
+      sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: true,
+    });
+    expect(world.deepEchoUntilMs).toBe(7500);
+  });
+});

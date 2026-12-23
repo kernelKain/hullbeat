@@ -1,4 +1,14 @@
 import { SENSOR_STALE_MS, capTraceSamples, type DiveOutcome, type SensorErrorEvent } from '../shared/contracts';
+import {
+  createBiometricWorld,
+  GATE_ALARM_NOISE_BONUS,
+  GATE_BLOCK_OFFSET,
+  stepBiometricGameplay,
+  type BiometricWorldState,
+  type BreathPhase,
+  type ListeningGate,
+  type ResonanceCache,
+} from './biometricGameplay';
 import { centerY, spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
 
@@ -9,9 +19,11 @@ export interface DiveInput {
   fireTorpedo?: boolean;
   deployFlare?: boolean;
   sensor: NormalizedSample;
+  breathBpm?: number | null;
   breathTrace: readonly number[];
   opticalHint: string;
   pingFired: boolean;
+  eyeShutterFired?: boolean;
   error?: SensorErrorEvent;
 }
 
@@ -76,6 +88,17 @@ export interface DiveState {
   respiratoryLockPaused: boolean;
   echo: (Point & { expiresMs: number }) | null;
   pingUntilMs: number;
+  calmSync: number;
+  silentBallastActive: boolean;
+  breathPhase: BreathPhase;
+  depthTrim: number;
+  listeningGates: ListeningGate[];
+  activeGateId: string | null;
+  resonanceCaches: ResonanceCache[];
+  deepEchoUntilMs: number;
+  gateAlarmUntilMs: number;
+  lastGateUnlockMs: number;
+  lastCacheUnlockMs: number;
   opticalHint: string;
   error: SensorErrorEvent | null;
 }
@@ -178,6 +201,7 @@ function clampPredator(predator: Predator): Predator {
 }
 
 export function createDive(nowMs = 0): DiveState {
+  const bio = createBiometricWorld();
   return {
     nowMs: Number.isFinite(nowMs) && nowMs >= 0 ? nowMs : 0,
     lastSampleMs: null,
@@ -221,6 +245,17 @@ export function createDive(nowMs = 0): DiveState {
     respiratoryLockPaused: false,
     echo: null,
     pingUntilMs: 0,
+    calmSync: bio.calmSync,
+    silentBallastActive: bio.silentBallastActive,
+    breathPhase: bio.breathPhase,
+    depthTrim: bio.depthTrim,
+    listeningGates: bio.listeningGates,
+    activeGateId: bio.activeGateId,
+    resonanceCaches: bio.resonanceCaches,
+    deepEchoUntilMs: bio.deepEchoUntilMs,
+    gateAlarmUntilMs: bio.gateAlarmUntilMs,
+    lastGateUnlockMs: bio.lastGateUnlockMs,
+    lastCacheUnlockMs: bio.lastCacheUnlockMs,
     opticalHint: '',
     error: null,
   };
@@ -266,6 +301,25 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const targetVy = steering ? (move.y / moveLength) * targetSpeed : 0;
   const newEcho = freshSample && sensor.whisperStarted ? { x: state.player.x, y: state.player.y } : null;
   let freshEcho = newEcho;
+
+  let bio: BiometricWorldState = {
+    calmSync: state.calmSync,
+    silentBallastActive: state.silentBallastActive,
+    breathPhase: state.breathPhase,
+    depthTrim: state.depthTrim,
+    oxygenRegenPerSec: state.silentBallastActive ? 2.2 : 0,
+    ringMultiplier: state.silentBallastActive ? 0.65 : 1,
+    currentResistance: state.silentBallastActive ? 0.25 : 1,
+    listeningGates: state.listeningGates,
+    activeGateId: state.activeGateId,
+    resonanceCaches: state.resonanceCaches,
+    cacheRewardGranted: false,
+    deepEchoUntilMs: state.deepEchoUntilMs,
+    gateAlarmUntilMs: state.gateAlarmUntilMs,
+    lastGateUnlockMs: state.lastGateUnlockMs,
+    lastCacheUnlockMs: state.lastCacheUnlockMs,
+  };
+  let eyeShutterEdge = Boolean(input.eyeShutterFired);
 
   let {
     elapsedMs, player, velocity, sector, predator, oxygen, outcome,
@@ -351,15 +405,43 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       velocity = { x: vx, y: vy };
     }
 
+    const prevX = player.x;
+    let nextX = Math.max(0, Math.min(BEACON_X, player.x + velocity.x * dt));
+    for (const gate of bio.listeningGates) {
+      if (!gate.unlocked && prevX <= gate.x - GATE_BLOCK_OFFSET && nextX > gate.x - GATE_BLOCK_OFFSET) {
+        nextX = gate.x - GATE_BLOCK_OFFSET;
+        velocity = { x: 0, y: velocity.y };
+      }
+    }
     player = {
-      x: Math.max(0, Math.min(BEACON_X, player.x + velocity.x * dt)),
+      x: nextX,
       y: player.y + velocity.y * dt,
     };
 
-    const activeNoise = elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0;
-    const baseRing = baseRingNoWeapon + activeNoise;
+    bio = stepBiometricGameplay(bio, {
+      dtMs,
+      nowMs: elapsedMs,
+      player,
+      pushingForward: move.x > 0,
+      deltaBpm,
+      breathBpm: input.breathBpm ?? null,
+      breathStd,
+      breathTrace: input.breathTrace,
+      sensorMode: sensor.sensorMode,
+      talking: cabinNoise || sensor.whisperStarted,
+      eyeShutterFired: eyeShutterEdge,
+    });
+    eyeShutterEdge = false;
+    if (bio.cacheRewardGranted) {
+      torpedoAmmo = Math.min(state.maxTorpedoes, torpedoAmmo + 1);
+      flareCharges = Math.min(state.maxFlares, flareCharges + 1);
+    }
+
+    const activeNoise = (elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0)
+      + (elapsedMs < bio.gateAlarmUntilMs ? GATE_ALARM_NOISE_BONUS : 0);
+    const baseRing = (baseRingNoWeapon + activeNoise) * bio.ringMultiplier;
     inThermalPlume = state.thermalPlumes.some((plume) => touches(player, plume));
-    ringR = inThermalPlume ? Math.max(18, baseRing * 0.5) : baseRing;
+    ringR = inThermalPlume ? Math.max(18, baseRing * 0.5) : Math.max(18, baseRing);
 
     const nextSector = sectorAt(player.x);
     const crossedBoundary = nextSector !== sector;
@@ -419,7 +501,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
           const pushLen = Math.hypot(pushDx, pushDy) || 1;
           const knockX = predator.x + (pushDx / pushLen) * LEVIATHAN_KNOCKBACK;
           const knockY = predator.y + (pushDy / pushLen) * LEVIATHAN_KNOCKBACK;
-          leviathanStunMs = LEVIATHAN_STUN_MS;
+          leviathanStunMs = elapsedMs < bio.deepEchoUntilMs ? LEVIATHAN_STUN_MS * 2 : LEVIATHAN_STUN_MS;
           leviathanHits += 1;
           predator = clampPredator({
             ...predator,
@@ -470,7 +552,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       flare: nearestFlare,
     }));
     freshEcho = null;
-    oxygen = Math.max(0, oxygen - oxygenPerSecond * dt);
+    const bioRegen = !boosting ? bio.oxygenRegenPerSec * dt : 0;
+    oxygen = Math.min(100, Math.max(0, oxygen - oxygenPerSecond * dt + bioRegen));
 
     for (let i = 0; i < oxygenVents.length; i += 1) {
       const vent = oxygenVents[i]!;
@@ -558,7 +641,18 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     cabinNoise,
     respiratoryLockPaused: cabinNoise,
     echo,
-    pingUntilMs: freshSample && input.pingFired ? elapsedMs + PING_MS : state.pingUntilMs,
+    pingUntilMs: freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs,
+    calmSync: bio.calmSync,
+    silentBallastActive: bio.silentBallastActive,
+    breathPhase: bio.breathPhase,
+    depthTrim: bio.depthTrim,
+    listeningGates: bio.listeningGates,
+    activeGateId: bio.activeGateId,
+    resonanceCaches: bio.resonanceCaches,
+    deepEchoUntilMs: bio.deepEchoUntilMs,
+    gateAlarmUntilMs: bio.gateAlarmUntilMs,
+    lastGateUnlockMs: bio.lastGateUnlockMs,
+    lastCacheUnlockMs: bio.lastCacheUnlockMs,
     opticalHint,
     error: null,
   };

@@ -1,0 +1,256 @@
+import type { SensorMode } from '../shared/contracts';
+import { centerY, type Point } from './predatorAi';
+
+export type BreathPhase = 'INHALE' | 'EXHALE' | 'STEADY';
+
+export interface ListeningGate {
+  id: string;
+  x: number;
+  syncProgress: number; // 0..1
+  bypassProgress: number; // 0..1
+  unlocked: boolean;
+  alarmTriggered: boolean;
+}
+
+export interface ResonanceCache {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  unlocked: boolean;
+}
+
+export interface BiometricWorldState {
+  calmSync: number; // 0..1
+  silentBallastActive: boolean;
+  breathPhase: BreathPhase;
+  depthTrim: number; // -1..+1 (exhale sink .. inhale rise)
+  oxygenRegenPerSec: number;
+  ringMultiplier: number;
+  currentResistance: number; // 1 = full push, 0.25 = stabilized by Silent Ballast
+  listeningGates: ListeningGate[];
+  activeGateId: string | null;
+  resonanceCaches: ResonanceCache[];
+  cacheRewardGranted: boolean;
+  deepEchoUntilMs: number;
+  gateAlarmUntilMs: number;
+  lastGateUnlockMs: number;
+  lastCacheUnlockMs: number;
+}
+
+export interface BiometricStepInput {
+  dtMs: number;
+  nowMs: number;
+  player: Point;
+  pushingForward?: boolean;
+  deltaBpm: number | null;
+  breathBpm: number | null;
+  breathStd: number | null;
+  breathTrace: readonly number[];
+  sensorMode: SensorMode;
+  talking: boolean;
+  eyeShutterFired: boolean;
+}
+
+export const GATE_DETECT_RANGE = 115;
+export const GATE_BLOCK_OFFSET = 14;
+export const GATE_ALARM_NOISE_BONUS = 180;
+export const GATE_ALARM_MS = 4500;
+export const DEEP_ECHO_MS = 6500;
+export const VOICE_CACHE_RANGE = 110;
+const GATE_SYNC_RATE = 0.4; // 2.5s calm hold -> unlock
+const GATE_BYPASS_RATE = 0.85; // ~1.2s forced push -> emergency alarm bypass
+const CALM_CHARGE_RATE = 0.28;
+const CALM_DRAIN_RATE = 0.22;
+const SILENT_BALLAST_THRESHOLD = 0.65;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+export function computeBreathPhase(trace: readonly number[]): BreathPhase {
+  if (trace.length < 4) return 'STEADY';
+  const tail = trace.slice(-6);
+  const first = tail[0]!;
+  const last = tail[tail.length - 1]!;
+  const slope = last - first;
+  if (slope > 0.08) return 'INHALE';
+  if (slope < -0.08) return 'EXHALE';
+  return 'STEADY';
+}
+
+export function createBiometricWorld(): BiometricWorldState {
+  return {
+    calmSync: 0,
+    silentBallastActive: false,
+    breathPhase: 'STEADY',
+    depthTrim: 0,
+    oxygenRegenPerSec: 0,
+    ringMultiplier: 1,
+    currentResistance: 1,
+    listeningGates: [760, 1740, 2680].map((x, idx) => ({
+      id: `gate-${idx + 1}`,
+      x,
+      syncProgress: 0,
+      bypassProgress: 0,
+      unlocked: false,
+      alarmTriggered: false,
+    })),
+    activeGateId: null,
+    resonanceCaches: ([
+      [580, -48],
+      [1490, 52],
+      [2320, -42],
+    ] as const).map(([x, offset], idx) => ({
+      id: `cache-${idx + 1}`,
+      x,
+      y: centerY(x) + offset,
+      radius: 20,
+      unlocked: false,
+    })),
+    cacheRewardGranted: false,
+    deepEchoUntilMs: 0,
+    gateAlarmUntilMs: 0,
+    lastGateUnlockMs: 0,
+    lastCacheUnlockMs: 0,
+  };
+}
+
+export function stepBiometricGameplay(
+  state: BiometricWorldState,
+  input: BiometricStepInput,
+): BiometricWorldState {
+  const dt = Math.max(0, input.dtMs) / 1000;
+  const breathPhase = computeBreathPhase(input.breathTrace);
+  const targetTrim = breathPhase === 'INHALE' ? 0.75 : breathPhase === 'EXHALE' ? -0.75 : 0;
+  const trimBlend = dt > 0 ? 1 - Math.exp(-4.5 * dt) : 0;
+  const depthTrim = state.depthTrim + (targetTrim - state.depthTrim) * trimBlend;
+
+  let traceAmp = 0;
+  if (input.breathTrace.length >= 4) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const v of input.breathTrace) {
+      if (v < lo) lo = v;
+      if (v > hi) hi = v;
+    }
+    traceAmp = hi - lo;
+  }
+  const hasBreathSignal = traceAmp >= 0.04 || (input.breathBpm !== null && input.breathBpm > 0);
+  const pulseCalm = input.deltaBpm !== null && input.deltaBpm <= 6;
+  const pulseRelaxed = input.deltaBpm === null || input.deltaBpm <= 8;
+  const breathCalm = hasBreathSignal && (
+    (input.breathBpm !== null ? input.breathBpm <= 16 : true)
+    && (input.breathStd !== null ? input.breathStd <= 0.65 : true)
+  );
+  const breathErratic = hasBreathSignal && (
+    (input.breathBpm !== null && input.breathBpm > 20)
+    || (input.breathStd !== null && input.breathStd > 1.0)
+  );
+
+  let calmSync = state.calmSync;
+  if (dt > 0) {
+    if (input.sensorMode === 'PULSE_ACOUSTIC_DEGRADED') {
+      calmSync = clamp(calmSync + (pulseCalm ? CALM_CHARGE_RATE * 0.8 : -CALM_DRAIN_RATE) * dt, 0, 1);
+    } else if (breathCalm && pulseRelaxed && !input.talking) {
+      calmSync = clamp(calmSync + CALM_CHARGE_RATE * dt, 0, 1);
+    } else if (breathErratic || !pulseRelaxed || input.talking) {
+      calmSync = clamp(calmSync - CALM_DRAIN_RATE * dt, 0, 1);
+    } else if (hasBreathSignal) {
+      calmSync = clamp(calmSync - CALM_DRAIN_RATE * 0.35 * dt, 0, 1);
+    }
+  }
+
+  const silentBallastActive = calmSync >= SILENT_BALLAST_THRESHOLD;
+  const oxygenRegenPerSec = silentBallastActive ? 2.2 : 0;
+  const ringMultiplier = silentBallastActive ? 0.65 : 1;
+  const currentResistance = silentBallastActive ? 0.25 : 1;
+
+  // 1. Abyssal Listening Gates
+  let listeningGates = state.listeningGates;
+  let activeGateId: string | null = null;
+  let gateAlarmUntilMs = state.gateAlarmUntilMs;
+  let lastGateUnlockMs = state.lastGateUnlockMs;
+  const calmEnoughForGate = pulseCalm || calmSync >= 0.55 || (input.deltaBpm === null && breathCalm);
+
+  for (let i = 0; i < listeningGates.length; i += 1) {
+    const gate = listeningGates[i]!;
+    if (gate.unlocked) continue;
+    const distAhead = gate.x - input.player.x;
+    if (distAhead >= -GATE_BLOCK_OFFSET && distAhead <= GATE_DETECT_RANGE) {
+      activeGateId = gate.id;
+      let syncProgress = gate.syncProgress;
+      let bypassProgress = gate.bypassProgress;
+      let unlocked: boolean = gate.unlocked;
+      let alarmTriggered: boolean = gate.alarmTriggered;
+
+      if (calmEnoughForGate) {
+        syncProgress = clamp(syncProgress + GATE_SYNC_RATE * dt, 0, 1);
+        bypassProgress = clamp(bypassProgress - 0.5 * dt, 0, 1);
+        if (syncProgress >= 1) {
+          unlocked = true;
+          lastGateUnlockMs = input.nowMs;
+        }
+      } else {
+        syncProgress = clamp(syncProgress - 0.14 * dt, 0, 1);
+        if (input.pushingForward && distAhead <= GATE_BLOCK_OFFSET + 8) {
+          bypassProgress = clamp(bypassProgress + GATE_BYPASS_RATE * dt, 0, 1);
+          if (bypassProgress >= 1) {
+            unlocked = true;
+            alarmTriggered = true;
+            gateAlarmUntilMs = Math.max(gateAlarmUntilMs, input.nowMs + GATE_ALARM_MS);
+            lastGateUnlockMs = input.nowMs;
+          }
+        } else {
+          bypassProgress = clamp(bypassProgress - 0.5 * dt, 0, 1);
+        }
+      }
+
+      if (syncProgress !== gate.syncProgress || bypassProgress !== gate.bypassProgress || unlocked !== gate.unlocked) {
+        if (listeningGates === state.listeningGates) listeningGates = [...listeningGates];
+        listeningGates[i] = { ...gate, syncProgress, bypassProgress, unlocked, alarmTriggered };
+      }
+      break;
+    }
+  }
+
+  // 2. Voice-Activated Acoustic Resonance Caches
+  let resonanceCaches = state.resonanceCaches;
+  let cacheRewardGranted = false;
+  let lastCacheUnlockMs = state.lastCacheUnlockMs;
+  if (input.talking) {
+    for (let i = 0; i < resonanceCaches.length; i += 1) {
+      const cache = resonanceCaches[i]!;
+      if (cache.unlocked) continue;
+      if (Math.hypot(input.player.x - cache.x, input.player.y - cache.y) <= VOICE_CACHE_RANGE) {
+        if (resonanceCaches === state.resonanceCaches) resonanceCaches = [...resonanceCaches];
+        resonanceCaches[i] = { ...cache, unlocked: true };
+        cacheRewardGranted = true;
+        lastCacheUnlockMs = input.nowMs;
+      }
+    }
+  }
+
+  // 3. Eye-Shutter Deep Echolocation Super-Ping
+  const deepEchoUntilMs = input.eyeShutterFired
+    ? Math.max(state.deepEchoUntilMs, input.nowMs + DEEP_ECHO_MS)
+    : state.deepEchoUntilMs;
+
+  return {
+    calmSync,
+    silentBallastActive,
+    breathPhase,
+    depthTrim,
+    oxygenRegenPerSec,
+    ringMultiplier,
+    currentResistance,
+    listeningGates,
+    activeGateId,
+    resonanceCaches,
+    cacheRewardGranted,
+    deepEchoUntilMs,
+    gateAlarmUntilMs,
+    lastGateUnlockMs,
+    lastCacheUnlockMs,
+  };
+}

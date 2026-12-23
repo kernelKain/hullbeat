@@ -33,6 +33,7 @@ export class LiveDive implements DiveSession {
   private frame = EMPTY_FRAME;
   private pendingWhisperStarted = false;
   private pendingPingFired = false;
+  private pendingEyeShutter = false;
   private pendingSpace = false;
   private pendingTorpedo = false;
   private pendingFlare = false;
@@ -70,7 +71,10 @@ export class LiveDive implements DiveSession {
     const shutter = this.readShutter(frame.monoMs, frame.earScore, frame.isBlinking, false);
     if (!this.paused && !this.view.dive.outcome) {
       this.pendingWhisperStarted ||= normalized.whisperStarted;
-      this.pendingPingFired ||= shutter?.fired ?? false;
+      if (shutter?.fired) {
+        this.pendingPingFired = true;
+        this.pendingEyeShutter = true;
+      }
     }
   }
 
@@ -141,6 +145,7 @@ export class LiveDive implements DiveSession {
   private clearEdges() {
     this.pendingSpace = false;
     this.pendingPingFired = false;
+    this.pendingEyeShutter = false;
     this.pendingWhisperStarted = false;
     this.pendingTorpedo = false;
     this.pendingFlare = false;
@@ -154,6 +159,7 @@ export class LiveDive implements DiveSession {
       this.pendingPingFired ||= this.readShutter(nowMs, null, null, true)?.fired ?? false;
     }
     const pingFired = !stale && this.pendingPingFired;
+    const eyeShutterFired = !stale && this.pendingEyeShutter;
     const whisperStarted = !stale && this.pendingWhisperStarted;
     const fireTorpedo = !stale && this.pendingTorpedo;
     const deployFlare = !stale && this.pendingFlare;
@@ -175,9 +181,11 @@ export class LiveDive implements DiveSession {
       fireTorpedo,
       deployFlare,
       sensor: { ...sensor, whisperStarted },
+      breathBpm: this.frame.breathBpm,
       breathTrace: this.frame.breathTrace,
       opticalHint: this.frame.opticalHint,
       pingFired,
+      eyeShutterFired,
       error: staleArrival ? { code: 'SENSOR_STALE', message: 'Signal lost', recoverable: true, monoMs: nowMs } : undefined,
     });
     this.nowMs = nowMs;
