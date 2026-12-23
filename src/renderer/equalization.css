@@ -41,6 +41,14 @@
 }
 .equalization-video, .equalization-guide { position: absolute; inset: 0; width: 100%; height: 100%; }
 .equalization-video { object-fit: contain; transform: scaleX(-1); }
+.fast-redive-screen { grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; padding: 18px; }
+.fast-redive-card { width: min(100%, 460px); }
+.fast-redive-meter { height: 8px; margin: 15px 0; background: #07150f; border: 1px solid #437862; }
+.fast-redive-meter span { display: block; height: 100%; background: #91f8c2; transform-origin: left; animation: fast-redive-fill linear both; }
+@keyframes fast-redive-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .fast-redive-meter span { animation: none; width: 40%; }
+}
 .equalization-guide { pointer-events: none; fill: none; stroke-linecap: round; }
 .equalization-wireframe { stroke: #2b5547; stroke-width: 1; }
 .equalization-silhouette { stroke: #8ce8ba; stroke-width: 2.15; fill: #112b20ac; }

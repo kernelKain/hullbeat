@@ -4,13 +4,18 @@ import type { ConsentConfig, DiveSessionLog, IpcResult, PreloadAPI, SensorErrorE
 import { startCameraPump, type CameraPumpHandle } from './cameraCapture';
 import type { CameraLightStats, CameraPreset } from './cameraOptimizer';
 import { ConsentScreen } from './ConsentScreen';
-import { BROWSER_BRIDGE_UNAVAILABLE, classifyCameraError } from './consentHelpers';
+import { BROWSER_BRIDGE_UNAVAILABLE, classifyCameraError, createApprovedConsent } from './consentHelpers';
 import { DebriefScreen } from './DebriefScreen';
 import { EqualizationTracker, INITIAL_EQUALIZATION } from './equalization';
 import { EqualizationScreen } from './EqualizationScreen';
+import {
+  createFastRediveBaseline, DiveOpticalMonitor, FAST_REDIVE_RELOCK_MS, getFastRediveDecision,
+  summarizeDiveOpticalFeedback, type FastRediveBaseline, type OpticalCoaching,
+} from './fastRedive';
+import { FastRediveScreen } from './FastRediveScreen';
 import { SonarConsole } from './SonarConsole';
 
-type Screen = 'CONSENT_REQUIRED' | 'EQUALIZING' | 'ACTIVE_DIVE' | 'OFFLINE_FIXTURE' | 'DEBRIEF';
+type Screen = 'CONSENT_REQUIRED' | 'EQUALIZING' | 'RELOCKING' | 'ACTIVE_DIVE' | 'OFFLINE_FIXTURE' | 'DEBRIEF';
 type ConsentError = Pick<SensorErrorEvent, 'code' | 'message'>;
 type Handoff = ReturnType<EqualizationTracker['handOff']>;
 
@@ -18,19 +23,24 @@ interface LiveSession {
   bridge: PreloadAPI;
   tracker: EqualizationTracker;
   captureAbort: AbortController;
-  stage: 'OPENING_CAMERA' | 'EQUALIZING' | 'ACTIVE_DIVE';
+  stage: 'OPENING_CAMERA' | 'EQUALIZING' | 'RELOCKING' | 'ACTIVE_DIVE';
   pump?: CameraPumpHandle;
   offFrame?: () => void;
   offError?: () => void;
   lowLight: boolean;
+  backlit: boolean;
   canLaunch: boolean;
+  optics: DiveOpticalMonitor;
+  relockTimer?: number;
 }
 
 const STORE_ERROR: ConsentError = { code: 'STORAGE_ERROR', message: '' };
 const START_ERROR: ConsentError = { code: 'SDK_INIT_FAILED', message: '' };
 const RUNTIME_ERROR: ConsentError = { code: 'SDK_RUNTIME_ERROR', message: '' };
+const RELOCK_FALLBACK_NOTICE = 'Could not confirm framing. Center your face and continue with full equalization.';
 
 function releaseSession(session: LiveSession) {
+  if (session.relockTimer !== undefined) window.clearTimeout(session.relockTimer);
   session.offFrame?.();
   session.offError?.();
   session.captureAbort.abort();
@@ -52,13 +62,20 @@ export function HullbeatApp() {
   const [ringLight, setRingLight] = useState(false);
   const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
+  const [relockBaseline, setRelockBaseline] = useState<FastRediveBaseline | null>(null);
   const [equalizationNotice, setEqualizationNotice] = useState<string | null>(null);
-  const [debrief, setDebrief] = useState<{ log: DiveSessionLog; synthetic: boolean } | null>(null);
+  const [debrief, setDebrief] = useState<{
+    log: DiveSessionLog;
+    synthetic: boolean;
+    coaching: OpticalCoaching | null;
+    fastBaseline: FastRediveBaseline | null;
+  } | null>(null);
   const mounted = useRef(false);
   const opening = useRef(false);
   const deletingFiles = useRef(false);
   const activeSession = useRef<LiveSession | null>(null);
-  const terminalRelease = useRef<Promise<ConsentError | null> | null>(null);
+  const terminalRelease = useRef<Promise<{ error: ConsentError | null; coaching: OpticalCoaching }> | null>(null);
+  const cachedBaselineRef = useRef<FastRediveBaseline | null>(null);
   const completing = useRef(false);
   const captureVideoRef = useRef<HTMLVideoElement>(null);
   const initialCount = useRef<Promise<IpcResult<number>> | null>(null);
@@ -84,8 +101,8 @@ export function HullbeatApp() {
     };
   }, [bridge]);
 
-  async function beginLive(config: ConsentConfig) {
-    if (!config.cameraConsentGranted || opening.current) return;
+  async function beginLive(config: ConsentConfig, baseline?: FastRediveBaseline) {
+    if (!config.cameraConsentGranted || opening.current || activeSession.current) return;
     if (!bridge) {
       setSensorError({ ...START_ERROR, message: BROWSER_BRIDGE_UNAVAILABLE });
       return;
@@ -98,6 +115,7 @@ export function HullbeatApp() {
       setStarting(true);
       setSnapshot(INITIAL_EQUALIZATION);
       setLowLight(false);
+      setLightStats(null);
       setEqualizationNotice(null);
     });
     try {
@@ -108,12 +126,13 @@ export function HullbeatApp() {
       }
       if (!result.ok) {
         setSensorError({ code: result.code, message: result.message });
+        if (baseline) leaveDebrief(false);
         return;
       }
 
       const session: LiveSession = {
-        bridge, tracker: new EqualizationTracker(), captureAbort: new AbortController(),
-        stage: 'OPENING_CAMERA', lowLight: false, canLaunch: false,
+        bridge, tracker: new EqualizationTracker(baseline?.restingBpm), captureAbort: new AbortController(),
+        stage: 'OPENING_CAMERA', lowLight: false, backlit: false, canLaunch: false, optics: new DiveOpticalMonitor(),
       };
       activeSession.current = session;
       session.offError = bridge.onSensorError((error) => {
@@ -122,10 +141,15 @@ export function HullbeatApp() {
         else if (session.stage !== 'ACTIVE_DIVE') setEqualizationNotice(error.message || 'Waiting for a stronger live signal.');
       });
       session.offFrame = bridge.onBiometricFrame((frame) => {
-        if (activeSession.current !== session || session.stage !== 'EQUALIZING') return;
+        if (activeSession.current !== session || session.stage === 'OPENING_CAMERA') return;
+        if (session.stage === 'ACTIVE_DIVE') {
+          session.optics.observe(frame, session.lowLight || session.backlit);
+          return;
+        }
         const next = session.tracker.update(frame, session.lowLight);
+        if (session.stage === 'RELOCKING') return;
         session.canLaunch = next.canLaunchEarly;
-        setEqualizationNotice(null);
+        setEqualizationNotice((notice) => notice === RELOCK_FALLBACK_NOTICE && !next.framingOk ? notice : null);
         setSnapshot(next);
         if (next.readyToDive) enterDive();
       });
@@ -147,6 +171,7 @@ export function HullbeatApp() {
           },
           onLightStats: (stats) => {
             if (activeSession.current !== session) return;
+            session.backlit = stats.backlit;
             setLightStats(stats);
           },
           onError: () => { if (activeSession.current === session) void stopLive(RUNTIME_ERROR); },
@@ -156,15 +181,48 @@ export function HullbeatApp() {
           return;
         }
         session.pump = pump;
-        session.stage = 'EQUALIZING';
         setLiveStream(pump.stream);
-        setScreen('EQUALIZING');
+        if (baseline) {
+          session.stage = 'RELOCKING';
+          setDebrief(null);
+          setRelockBaseline(baseline);
+          setScreen('RELOCKING');
+          const startedAt = performance.now();
+          const settleRelock = () => {
+            if (activeSession.current !== session || session.stage !== 'RELOCKING') return;
+            const elapsed = performance.now() - startedAt;
+            const next = session.tracker.handOff();
+            const decision = getFastRediveDecision(elapsed, next.frame);
+            if (decision === 'WAIT') {
+              session.relockTimer = window.setTimeout(settleRelock, Math.ceil(FAST_REDIVE_RELOCK_MS - elapsed));
+              return;
+            }
+            session.relockTimer = undefined;
+            setRelockBaseline(null);
+            if (decision === 'LAUNCH') {
+              launchDive(session, next);
+            } else {
+              cachedBaselineRef.current = null;
+              session.tracker = new EqualizationTracker();
+              session.stage = 'EQUALIZING';
+              setEqualizationNotice(RELOCK_FALLBACK_NOTICE);
+              setScreen('EQUALIZING');
+            }
+          };
+          session.relockTimer = window.setTimeout(settleRelock, FAST_REDIVE_RELOCK_MS);
+        } else {
+          session.stage = 'EQUALIZING';
+          setScreen('EQUALIZING');
+        }
       } catch (error) {
         if (activeSession.current === session) await stopLive({ code: classifyCameraError(error), message: '' });
       }
     } catch {
       if (activeSession.current) await stopLive(START_ERROR);
-      else if (mounted.current) setSensorError(START_ERROR);
+      else if (mounted.current) {
+        setSensorError(START_ERROR);
+        if (baseline) leaveDebrief(false);
+      }
     } finally {
       opening.current = false;
       if (mounted.current) setStarting(false);
@@ -174,10 +232,14 @@ export function HullbeatApp() {
   function enterDive() {
     const active = activeSession.current;
     if (active?.stage !== 'EQUALIZING' || !active.canLaunch) return;
+    const next = active.tracker.handOff();
+    cachedBaselineRef.current = createFastRediveBaseline(next.sample?.restingBpm ?? null, next.frame);
+    launchDive(active, next);
+  }
+
+  function launchDive(active: LiveSession, next: Handoff) {
     active.stage = 'ACTIVE_DIVE';
-    active.offFrame?.();
-    active.offFrame = undefined;
-    setHandoff(active.tracker.handOff());
+    setHandoff(next);
     setScreen('ACTIVE_DIVE');
   }
 
@@ -185,9 +247,12 @@ export function HullbeatApp() {
     const active = activeSession.current;
     if (!active) return;
     activeSession.current = null;
+    cachedBaselineRef.current = null;
     setLiveStream(null);
     setLightStats(null);
     setHandoff(null);
+    setRelockBaseline(null);
+    setDebrief(null);
     let error = reason;
     try {
       const result = await releaseSession(active);
@@ -215,11 +280,12 @@ export function HullbeatApp() {
     activeSession.current = null;
     setLiveStream(null);
     terminalRelease.current = (async () => {
+      const coaching = summarizeDiveOpticalFeedback(active.optics.counts);
       try {
         const result = await releaseSession(active);
-        return result.ok ? null : { code: result.code, message: result.message };
+        return { coaching, error: result.ok ? null : { code: result.code, message: result.message } };
       } catch {
-        return RUNTIME_ERROR;
+        return { coaching, error: RUNTIME_ERROR };
       }
     })();
   }, []);
@@ -229,12 +295,16 @@ export function HullbeatApp() {
     completing.current = true;
     try {
       if (!synthetic) releaseCompletedDive();
-      const error = !synthetic && terminalRelease.current ? await terminalRelease.current : null;
+      const released = !synthetic && terminalRelease.current ? await terminalRelease.current : null;
+      const error = released?.error ?? null;
       if (!mounted.current) return;
       setHandoff(null);
       setLogCount(null);
       setStorageStatus(error ? 'Camera released. The desktop sensor session did not confirm shutdown.' : null);
-      setDebrief({ log, synthetic });
+      setDebrief({
+        log, synthetic, coaching: released?.coaching ?? null,
+        fastBaseline: released && !error ? cachedBaselineRef.current : null,
+      });
       setScreen('DEBRIEF');
       if (bridge) {
         try {
@@ -259,6 +329,7 @@ export function HullbeatApp() {
   }
 
   function leaveDebrief(diveAgain: boolean) {
+    cachedBaselineRef.current = null;
     setScreen(diveAgain && debrief?.synthetic ? 'OFFLINE_FIXTURE' : 'CONSENT_REQUIRED');
     setDebrief(null);
   }
@@ -297,13 +368,15 @@ export function HullbeatApp() {
     activeSession.current?.pump?.setPreset(next);
   }, []);
 
-  const capturing = starting || screen === 'EQUALIZING' || screen === 'ACTIVE_DIVE';
+  const capturing = starting || screen === 'EQUALIZING' || screen === 'RELOCKING' || screen === 'ACTIVE_DIVE';
   return <>
     {capturing && <video ref={captureVideoRef} className="hb-hidden-capture" muted playsInline aria-hidden="true" />}
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
       cameraPreset={cameraPreset} lightStats={lightStats} ringLight={ringLight}
       onCameraPresetChange={changeCameraPreset} onRingLightChange={setRingLight}
       notice={equalizationNotice} onEnter={enterDive} onAbort={() => { void stopLive(); }} />}
+    {screen === 'RELOCKING' && relockBaseline && <FastRediveScreen baseline={relockBaseline}
+      notice={equalizationNotice} onCancel={() => { void stopLive(); }} />}
     {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} liveStream={liveStream}
       cameraPreset={cameraPreset} lightStats={lightStats} ringLight={ringLight}
       onCameraPresetChange={changeCameraPreset} onRingLightChange={setRingLight}
@@ -315,7 +388,12 @@ export function HullbeatApp() {
     {screen === 'DEBRIEF' && debrief && <DebriefScreen log={debrief.log} synthetic={debrief.synthetic} logCount={logCount}
       storageStatus={storageStatus} deleting={deleting} onExport={bridge ? exportDive : undefined}
       onDeleteAllLogs={bridge ? () => { void deleteAllLogs(); } : undefined}
-      onDiveAgain={() => leaveDebrief(true)} onReturnToConsent={() => leaveDebrief(false)} />}
+      coaching={debrief.coaching} restarting={starting} fastLaunch={debrief.fastBaseline !== null}
+      onDiveAgain={() => {
+        if (debrief.fastBaseline) void beginLive(createApprovedConsent(), debrief.fastBaseline);
+        else leaveDebrief(true);
+      }}
+      onReturnToConsent={() => leaveDebrief(false)} />}
     {screen === 'CONSENT_REQUIRED' && <ConsentScreen starting={starting} deleting={deleting} hasNativeStore={!!bridge}
       logCount={logCount} storageStatus={storageStatus} sensorError={sensorError} onBeginLive={beginLive}
       onDeleteAllLogs={deleteAllLogs} onLaunchFixture={() => { setSensorError(null); setScreen('OFFLINE_FIXTURE'); }} />}

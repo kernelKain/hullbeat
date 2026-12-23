@@ -11,8 +11,8 @@ import {
 
 const RESTING_PULSE_AFTER_MS = 12_000;
 const WARMUP_MS = 30_000;
-const RESTING_PULSE_RANGE = { min: 40, max: 110 } as const;
-const MIN_BREATH_CONFIDENCE = 45;
+export const RESTING_PULSE_RANGE = { min: 40, max: 110 } as const;
+export const MIN_BREATH_CONFIDENCE = 45;
 
 export interface NormalizedSample {
   monoMs: number;
@@ -28,9 +28,14 @@ export class SensorNormalizer {
   private mode: SensorMode = 'IDLE';
   private startedAt: number | null = null;
   private lastMs = -Infinity;
-  private restingBpm: number | null = null;
+  private restingBpm: number | null;
   private pendingSince: number | null = null;
   private talking = false;
+
+  constructor(seedRestingBpm?: number) {
+    this.restingBpm = sanitizeFiniteNumber(seedRestingBpm, RESTING_PULSE_RANGE.min, RESTING_PULSE_RANGE.max);
+    if (this.restingBpm !== null) this.mode = 'PULSE_ACOUSTIC_DEGRADED';
+  }
 
   update(frame: BiometricFrame): NormalizedSample | null {
     const now = frame.monoMs;

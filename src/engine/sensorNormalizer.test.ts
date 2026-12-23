@@ -25,6 +25,20 @@ function frame(monoMs: number, overrides: Partial<BiometricFrame> = {}): Biometr
 }
 
 describe('SensorNormalizer', () => {
+  it('reuses resting pulse on a new dive but waits for fresh breathing confidence', () => {
+    const sensor = new SensorNormalizer(68);
+    expect(sensor.update(frame(100, { pulseBpm: null, breathBpm: null, breathConf: 0 }))).toMatchObject({
+      restingBpm: 68, deltaBpm: null, sensorMode: 'PULSE_ACOUSTIC_DEGRADED', breathPenaltyEnabled: false,
+    });
+    expect(sensor.update(frame(200))).toMatchObject({
+      deltaBpm: 2, sensorMode: 'PULSE_ACOUSTIC_DEGRADED', breathPenaltyEnabled: false,
+    });
+    expect(sensor.update(frame(1700))?.sensorMode).toBe('PULSE_ACOUSTIC_DEGRADED');
+    expect(sensor.update(frame(3200))).toMatchObject({
+      deltaBpm: 2, sensorMode: 'FULL_TELEMETRY', breathPenaltyEnabled: true,
+    });
+  });
+
   it('locks resting pulse at 12 seconds and preserves signed deltas without rebasing', () => {
     const sensor = new SensorNormalizer();
     expect(sensor.update(frame(0))?.sensorMode).toBe('WARMING_UP');

@@ -2,6 +2,7 @@ import { ArrowLeft, Download, RotateCcw, Sun, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { DiveEventType, DiveSessionLog } from '../shared/contracts';
 import { createSampleDiveLog } from './diveRecorder';
+import type { OpticalCoaching } from './fastRedive';
 import { drawStripChart, formatDiveDuration, renderStripChartPng, STRIP_HEIGHT, STRIP_WIDTH } from './stripChart';
 import './consent.css';
 import './debrief.css';
@@ -12,6 +13,9 @@ interface DebriefScreenProps {
   logCount?: number | null;
   storageStatus?: string | null;
   deleting?: boolean;
+  restarting?: boolean;
+  fastLaunch?: boolean;
+  coaching?: OpticalCoaching | null;
   onExport?: (log: DiveSessionLog, png: string) => Promise<string>;
   onDeleteAllLogs?: () => void;
   onDiveAgain: () => void;
@@ -43,7 +47,7 @@ function downloadPair(log: DiveSessionLog, png: string): string {
 }
 
 export function DebriefScreen({
-  log, synthetic = false, logCount = null, storageStatus, deleting = false,
+  log, synthetic = false, logCount = null, storageStatus, deleting = false, restarting = false, fastLaunch = false, coaching = null,
   onExport, onDeleteAllLogs, onDiveAgain, onReturnToConsent,
 }: DebriefScreenProps) {
   const [bright, setBright] = useState(false);
@@ -105,21 +109,37 @@ export function DebriefScreen({
             <span>{EVENT_LABELS.map(([type, label]) => `${label} ${counts[type]}`).join(' · ')}</span>
           </figcaption>
         </figure>
+        {coaching && <section className="debrief-coaching" aria-labelledby="debrief-coaching-title">
+          <h2 id="debrief-coaching-title">Sensor &amp; Posture Note</h2>
+          {coaching.needsRecalibration
+            ? <ul>{coaching.tips.map((tip) => <li key={tip}>{tip}</li>)}</ul>
+            : <p>{fastLaunch ? 'Sensor lock optimal — ready for instant re-dive.' : 'No sustained camera issues detected.'}</p>}
+        </section>}
       </div>
 
       <footer className="manifest-storage debrief-actions">
+        {fastLaunch && <p className="debrief-fast-consent" id="debrief-fast-consent">
+          Fast Launch grants camera access for this dive. Frames stay local and SDK telemetry stays off.
+          Re-calibrating returns to the consent screen.
+        </p>}
         <div className="debrief-file-actions">
-          <button className="debrief-export" type="button" disabled={exporting || deleting} onClick={() => { void exportChart(); }}>
+          <button className="debrief-export" type="button" disabled={exporting || deleting || restarting} onClick={() => { void exportChart(); }}>
             <Download size={16} aria-hidden="true" />{exporting ? 'Exporting…' : 'Export PNG + JSON'}
           </button>
           <span>Saved local logs: {logCount ?? '—'}</span>
-          <button type="button" className="manifest-delete" disabled={!onDeleteAllLogs || !logCount || deleting || exporting}
+          <button type="button" className="manifest-delete" disabled={!onDeleteAllLogs || !logCount || deleting || exporting || restarting}
             onClick={() => { setExportStatus(null); onDeleteAllLogs?.(); }}>
             <Trash2 size={16} aria-hidden="true" />{deleting ? 'Deleting…' : 'Delete All Local Logs'}</button>
         </div>
         <div className="debrief-navigation">
-          <button type="button" disabled={exporting || deleting} onClick={onDiveAgain}><RotateCcw size={15} aria-hidden="true" /> Dive Again</button>
-          <button type="button" disabled={exporting || deleting} onClick={onReturnToConsent}><ArrowLeft size={15} aria-hidden="true" /> Return to Consent</button>
+          <button type="button" className={fastLaunch ? 'debrief-fast' : undefined} disabled={exporting || deleting || restarting}
+            aria-describedby={fastLaunch ? 'debrief-fast-consent' : undefined} onClick={onDiveAgain}>
+            <RotateCcw size={15} aria-hidden="true" />
+            {restarting ? 'Opening camera…' : fastLaunch ? 'Dive Again (Fast Launch)' : 'Dive Again'}
+          </button>
+          <button type="button" disabled={exporting || deleting || restarting} onClick={onReturnToConsent}>
+            <ArrowLeft size={15} aria-hidden="true" /> {fastLaunch ? 'Re-Calibrate Baseline (30s)' : 'Return to Consent'}
+          </button>
         </div>
         {(exportStatus || storageStatus) && <p className="debrief-status" data-error={exportStatus?.error === true} role="status">
           {exportStatus?.text ?? storageStatus}

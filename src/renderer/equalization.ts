@@ -36,9 +36,13 @@ export const INITIAL_EQUALIZATION: EqualizationSnapshot = {
 };
 
 export class EqualizationTracker {
-  private readonly sensor = new SensorNormalizer();
+  private readonly sensor: SensorNormalizer;
   private startedAtMs: number | null = null;
   private current = INITIAL_EQUALIZATION;
+
+  constructor(seedRestingBpm?: number) {
+    this.sensor = new SensorNormalizer(seedRestingBpm);
+  }
 
   update(frame: BiometricFrame, lowLight: boolean): EqualizationSnapshot {
     const sample = this.sensor.update(frame);
