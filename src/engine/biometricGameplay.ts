@@ -1,3 +1,4 @@
+import { CAMPAIGN_LEVELS, type LevelId } from './campaign';
 import type { ComposureGrade, SensorMode } from '../shared/contracts';
 import { roadFeatureY } from './canyonNetwork';
 import { centerY, PULSE_AGGRO_THRESHOLD, type Point } from './predatorAi';
@@ -117,7 +118,8 @@ export function computeBreathPhase(trace: readonly number[]): BreathPhase {
   return 'STEADY';
 }
 
-export function createBiometricWorld(): BiometricWorldState {
+export function createBiometricWorld(levelId?: LevelId): BiometricWorldState {
+  const level = levelId ? CAMPAIGN_LEVELS[levelId] : null;
   return {
     signalImpacts: {},
     pulseAggroActive: false,
@@ -133,7 +135,7 @@ export function createBiometricWorld(): BiometricWorldState {
     depthTrim: 0,
     oxygenRegenPerSec: 0,
     ringMultiplier: 1,
-    listeningGates: [760, 1740, 2680].map((x, idx) => ({
+    listeningGates: (level?.gateXs ?? [760, 1740, 2680]).map((x, idx) => ({
       id: `gate-${idx + 1}`,
       x,
       apertureY: centerY(x),
@@ -149,13 +151,16 @@ export function createBiometricWorld(): BiometricWorldState {
       [580, 94],
       [1490, 52],
       [2320, -42],
-    ] as const).map(([x, offset], idx) => ({
-      id: `cache-${idx + 1}`,
-      x,
-      y: roadFeatureY(x, offset, 20),
-      radius: 20,
-      unlocked: false,
-    })),
+    ] as const).map(([baseX, offset], idx) => {
+      const x = level ? Math.round(baseX * level.lengthM / 3000) : baseX;
+      return {
+        id: `cache-${idx + 1}`,
+        x,
+        y: roadFeatureY(x, offset, 20, levelId),
+        radius: 20,
+        unlocked: false,
+      };
+    }),
     cacheRewardGranted: false,
     deepEchoUntilMs: 0,
     gateAlarmUntilMs: 0,

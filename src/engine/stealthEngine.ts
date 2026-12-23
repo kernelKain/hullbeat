@@ -12,10 +12,11 @@ import {
   type ResonanceCache,
 } from './biometricGameplay';
 import {
-  activeRoadAt, canyonBoundsAt, CANYON_END_X as BEACON_X, isInsideCanyon, resolveIslandCollision, roadFeatureY,
-  sectorAt, type CanyonRoad,
+  activeRoadAt, canyonBoundsAt, canyonLength, CANYON_END_X, isInsideCanyon, resolveIslandCollision, roadFeatureY,
+  sectorAt, sectorStart, type CanyonRoad,
 } from './canyonNetwork';
-import { blackoutView, blackoutZoneAt, CANYON_HAZARDS, type BlackoutView, type DiveHazards } from './diveHazards';
+import { CAMPAIGN_LEVELS, type LevelId } from './campaign';
+import { blackoutView, blackoutZoneAt, diveHazards, type BlackoutView, type DiveHazards } from './diveHazards';
 import { centerY, spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
 
@@ -74,6 +75,8 @@ export interface DiveState extends Pick<BiometricWorldState,
   elapsedMs: number;
   status: 'ACTIVE_DIVE' | 'SENSOR_STALE' | 'SENSOR_ERROR' | 'DEBRIEF';
   outcome: DiveOutcome | null;
+  levelId: LevelId | undefined;
+  lengthM: number;
   player: DivePosition;
   velocity: Point;
   verticalVelocity: number;
@@ -170,22 +173,30 @@ const ECHO_MS = 5000;
 const PING_MS = 4000;
 const MAX_TRACE_AMPLITUDE = 1e6;
 const MAX_HULL = 3;
-export function createWorldFeatures(): {
+export function createWorldFeatures(levelId?: LevelId): {
   mines: SeaMine[];
   supplyBeacons: SupplyBeacon[];
   checkpointBuoys: CheckpointBuoy[];
   rockPillars: RockPillar[];
 } {
+  const scaleX = (x: number) => Math.round(x * canyonLength(levelId) / CANYON_END_X);
+  const checkpointXs = levelId ? CAMPAIGN_LEVELS[levelId].checkpointXs : [1050, 2090];
   return {
     mines: ([
       [520, 64, 18, -10], [780, -67, 18, 12],
       [1280, 62, 18, -10], [1560, -86, 18, -10], [1820, -68, 18, 12],
       [2180, 58, 14, -10], [2420, -86, 14, -10], [2660, 58, 14, 12], [2840, -62, 14, -10],
-    ] as const).map(([x, offset, radius, z]) => ({ id: `mine-${x}`, x, y: roadFeatureY(x, offset, radius), z, radius, triggered: false })),
+    ] as const).map(([baseX, offset, radius, z]) => {
+      const x = scaleX(baseX);
+      return { id: `mine-${x}`, x, y: roadFeatureY(x, offset, radius, levelId), z, radius, triggered: false };
+    }),
     supplyBeacons: ([
       [640, -57], [690, 75], [1420, -62], [1560, 96], [2420, 94],
-    ] as const).map(([x, offset]) => ({ id: `supply-${x}`, x, y: roadFeatureY(x, offset, 18), radius: 18, collected: false })),
-    checkpointBuoys: [1050, 2090].map(x => ({ id: `checkpoint-${x}`, x, y: centerY(x), z: 0, radius: 26 })),
+    ] as const).map(([baseX, offset]) => {
+      const x = scaleX(baseX);
+      return { id: `supply-${x}`, x, y: roadFeatureY(x, offset, 18, levelId), radius: 18, collected: false };
+    }),
+    checkpointBuoys: checkpointXs.map(x => ({ id: `checkpoint-${x}`, x, y: roadFeatureY(x, 0, 26, levelId), z: 0, radius: 26 })),
     rockPillars: ([
       [390, 54, 24, 'SPIRE'],
       [620, -64, 22, 'ARCH'],
@@ -197,10 +208,13 @@ export function createWorldFeatures(): {
       [2140, -59, 15, 'SPIRE'],
       [2460, 42, 19, 'ARCH'],
       [2780, 48, 16, 'SPIRE'],
-    ] as const).map(([x, offset, radius, kind]) => ({
-      id: `pillar-${x}`, x, y: roadFeatureY(x, offset, radius), radius, kind,
-      ...(kind === 'ARCH' ? { z: ARCH_ALTITUDE } : {}),
-    })),
+    ] as const).map(([baseX, offset, radius, kind]) => {
+      const x = scaleX(baseX);
+      return {
+        id: `pillar-${x}`, x, y: roadFeatureY(x, offset, radius, levelId), radius, kind,
+        ...(kind === 'ARCH' ? { z: ARCH_ALTITUDE } : {}),
+      };
+    }),
   };
 }
 
@@ -235,21 +249,28 @@ function breathDeviation(trace: readonly number[]): number | null {
   return count < 2 ? null : Math.sqrt(Math.max(0, squaredDeviation / count));
 }
 
-function clampPredator(predator: Predator, previous?: Point): Predator {
-  const x = Math.max(0, Math.min(BEACON_X, predator.x));
-  const bounds = canyonBoundsAt(x);
-  const { player } = resolveIslandCollision({ x, y: predator.y }, { x: 0, y: 0 }, PREDATOR_RADIUS, previous);
+function clampPredator(predator: Predator, previous?: Point, levelId?: LevelId): Predator {
+  const x = Math.max(0, Math.min(canyonLength(levelId), predator.x));
+  const bounds = canyonBoundsAt(x, levelId);
+  const { player } = resolveIslandCollision({ x, y: predator.y }, { x: 0, y: 0 }, PREDATOR_RADIUS, previous, levelId);
   const y = Math.max(bounds.minY + PREDATOR_RADIUS + 0.0001, Math.min(bounds.maxY - PREDATOR_RADIUS - 0.0001, player.y));
   return x === predator.x && y === predator.y ? predator : { ...predator, x, y };
 }
 
-export function spawnCanyonPredator(sector: Sector): Predator {
-  return clampPredator(spawnPredator(sector));
+function predatorHomeX(sector: Sector, levelId?: LevelId): number {
+  return sectorStart(sector, levelId) + canyonLength(levelId) / 6;
 }
 
-export function createDive(nowMs = 0, hazards = CANYON_HAZARDS): DiveState {
-  const bio = createBiometricWorld();
+export function spawnCanyonPredator(sector: Sector, levelId?: LevelId): Predator {
+  return clampPredator(spawnPredator(sector, predatorHomeX(sector, levelId)), undefined, levelId);
+}
+
+export function createDive(nowMs = 0, levelId?: LevelId): DiveState {
+  const bio = createBiometricWorld(levelId);
+  const hazards = diveHazards(levelId);
   return {
+    levelId,
+    lengthM: canyonLength(levelId),
     nowMs: Number.isFinite(nowMs) && nowMs >= 0 ? nowMs : 0,
     lastSampleMs: null,
     elapsedMs: 0,
@@ -264,7 +285,7 @@ export function createDive(nowMs = 0, hazards = CANYON_HAZARDS): DiveState {
     boosting: false,
     sector: 1,
     activeRoad: null,
-    predator: spawnCanyonPredator(1),
+    predator: spawnCanyonPredator(1, levelId),
     hazards,
     blackout: blackoutView(blackoutZoneAt(hazards, 0), false, false),
     floodlightsOn: true,
@@ -272,7 +293,7 @@ export function createDive(nowMs = 0, hazards = CANYON_HAZARDS): DiveState {
     hull: MAX_HULL,
     maxHull: MAX_HULL,
     hullFlashUntilMs: 0,
-    ...createWorldFeatures(),
+    ...createWorldFeatures(levelId),
     checkpoint: null,
     checkpointRetries: 1,
     lastCheckpointMs: 0,
@@ -326,6 +347,7 @@ export function createDive(nowMs = 0, hazards = CANYON_HAZARDS): DiveState {
 }
 
 export function stepDive(state: DiveState, input: DiveInput): DiveState {
+  const { levelId, lengthM } = state;
   if (state.status === 'DEBRIEF' || state.status === 'SENSOR_ERROR') return state;
   const { nowMs, move, sensor, error } = input;
   const { monoMs, deltaBpm } = sensor;
@@ -425,7 +447,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     }
     const torpedo: Torpedo = {
       id: `torp-${elapsedMs}-${torpedoAmmo}`,
-      x: Math.max(0, Math.min(BEACON_X, player.x + aimX * 14)),
+      x: Math.max(0, Math.min(lengthM, player.x + aimX * 14)),
       y: player.y + aimY * 14,
       z: player.z,
       vx: aimX * TORPEDO_SPEED,
@@ -497,7 +519,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     const rawZ = player.z + verticalVelocity * dt;
     let nextZ = Math.max(MIN_ALTITUDE, Math.min(MAX_ALTITUDE, rawZ));
     if (nextZ !== rawZ) verticalVelocity = 0;
-    let nextX = Math.max(0, Math.min(BEACON_X, player.x + velocity.x * dt));
+    let nextX = Math.max(0, Math.min(lengthM, player.x + velocity.x * dt));
     let nextY = player.y + velocity.y * dt;
     for (const gate of bio.listeningGates) {
       const entry = gate.x - GATE_BLOCK_OFFSET;
@@ -536,7 +558,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         }
         const nx = dist > 0.001 ? dx / dist : -1;
         const ny = dist > 0.001 ? dy / dist : 0;
-        nextX = Math.max(0, Math.min(BEACON_X, pillar.x + nx * minDist));
+        nextX = Math.max(0, Math.min(lengthM, pillar.x + nx * minDist));
         nextY = pillar.y + ny * minDist;
         const vn = velocity.x * nx + velocity.y * ny;
         if (vn < 0) {
@@ -544,7 +566,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         }
       }
     }
-    const horizontal = resolveIslandCollision({ x: nextX, y: nextY }, velocity, PLAYER_RADIUS, player);
+    const horizontal = resolveIslandCollision({ x: nextX, y: nextY }, velocity, PLAYER_RADIUS, player, levelId);
     player = { ...horizontal.player, z: nextZ };
     velocity = horizontal.velocity;
     pitchRad += (0.28 * verticalVelocity / VERTICAL_SPEED - pitchRad) * (1 - Math.exp(-8 * dt));
@@ -584,11 +606,11 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     const baseRing = (baseRingNoWeapon + activeNoise) * bio.ringMultiplier;
     ringR = deadSilent ? DEAD_SILENT_RING_M : Math.max(18, baseRing);
 
-    const nextSector = sectorAt(player.x);
+    const nextSector = sectorAt(player.x, levelId);
     const crossedBoundary = nextSector !== sector;
     if (crossedBoundary) {
       sector = nextSector;
-      predator = spawnCanyonPredator(sector);
+      predator = spawnCanyonPredator(sector, levelId);
       leviathanStunMs = 0;
     }
 
@@ -607,8 +629,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       for (const torp of torpedoes) {
         const nx = torp.x + torp.vx * dt;
         const ny = torp.y + torp.vy * dt;
-        if (elapsedMs >= torp.expiresMs || nx <= 0 || nx >= BEACON_X || !isInsideCanyon(nx, ny)
-            || resolveIslandCollision({ x: nx, y: ny }, { x: torp.vx, y: torp.vy }, 0, torp).player.y !== ny) {
+        if (elapsedMs >= torp.expiresMs || nx <= 0 || nx >= lengthM || !isInsideCanyon(nx, ny, 0, levelId)
+            || resolveIslandCollision({ x: nx, y: ny }, { x: torp.vx, y: torp.vy }, 0, torp, levelId).player.y !== ny) {
           continue;
         }
 
@@ -653,7 +675,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
             target: null,
             loudMs: 0,
             quietMs: 0,
-          }, predator);
+          }, predator, levelId);
           explosions = [...explosions, {
             id: `exp-lev-${elapsedMs}-${leviathanHits}`,
             kind: 'LEVIATHAN_HIT',
@@ -699,7 +721,9 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       searchlightEnabled: state.hazards.searchlightSectors.includes(sector),
       playerLit: floodlightsOn,
       playerMoving: Math.hypot(velocity.x, velocity.y, verticalVelocity) > 2,
-    }), predator);
+      homeX: predatorHomeX(sector, levelId),
+      speedMultiplier: levelId ? CAMPAIGN_LEVELS[levelId].predatorSpeed : 1,
+    }), predator, levelId);
     if (predator.searchlight?.contact === 'EVADED' && lastSearchlightContact !== 'EVADED') {
       bio.signalImpacts = { ...bio.signalImpacts, BREATH: { kind: 'BREATH', effect: 'SEARCHLIGHT_EVADED', atMs: elapsedMs } };
     }
@@ -728,14 +752,14 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     }
 
     const passingBy = deadSilent && (predator.state === 'INVESTIGATE_ECHO' || predator.searchlight?.contact === 'EVADED');
-    if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS)
+    if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS, levelId)
         || (!passingBy && Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE)) {
       if (checkpoint && checkpointRetries > 0) {
         ({ player, oxygen, hull, torpedoAmmo, flareCharges } = checkpoint);
         checkpointRetries -= 1;
         lastRespawnMs = elapsedMs;
-        sector = sectorAt(player.x);
-        predator = spawnCanyonPredator(sector);
+        sector = sectorAt(player.x, levelId);
+        predator = spawnCanyonPredator(sector, levelId);
         velocity = { x: 0, y: 0 };
         verticalVelocity = pitchRad = headingRad = bankRad = 0;
         floodlightsOn = true;
@@ -754,7 +778,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       outcome = 'HULL_BREACH';
     } else if (oxygen <= 0) {
       outcome = 'O2_DEPLETED';
-    } else if (player.x >= BEACON_X) {
+    } else if (player.x >= lengthM) {
       outcome = 'EXTRACTED';
     } else {
       for (const buoy of state.checkpointBuoys) {
@@ -772,6 +796,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const pingUntilMs = respawned ? 0
     : freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs;
   return {
+    levelId,
+    lengthM,
     nowMs,
     lastSampleMs,
     elapsedMs,
@@ -785,7 +811,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     bankRad,
     boosting: !respawned && boosting,
     sector,
-    activeRoad: activeRoadAt(player.x, player.y),
+    activeRoad: activeRoadAt(player.x, player.y, levelId),
     predator,
     hazards: state.hazards,
     blackout: blackoutView(blackoutZoneAt(state.hazards, player.x), bio.deepEchoUntilMs > elapsedMs, pingUntilMs > elapsedMs),

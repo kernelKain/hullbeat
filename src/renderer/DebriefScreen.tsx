@@ -1,3 +1,4 @@
+import { CAMPAIGN_LEVELS } from '../engine/campaign';
 import { ArrowLeft, Download, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { DiveEventType, DiveSessionLog } from '../shared/contracts';
@@ -100,7 +101,7 @@ export function DebriefScreen({
         </dl>
         {log.composure && <section className="debrief-mastery" aria-labelledby="debrief-mastery-title">
           <h2 id="debrief-mastery-title">Composure Mastery <strong>{log.composure.grade}</strong></h2>
-          <p>{log.composure.calmSeconds}s calm · {log.composure.silentGates}/3 silent gates · {log.composure.voiceCaches}/3 voice caches
+          <p>{log.composure.calmSeconds}s calm · {log.composure.silentGates}/{log.levelId ? CAMPAIGN_LEVELS[log.levelId].gateXs.length : 3} silent gates · {log.composure.voiceCaches}/3 voice caches
             {' · '}{log.composure.deepEchoPings} eye-shutter echoes · {log.composure.deadSilentUses} Dead Silent</p>
         </section>}
         <figure className="debrief-chart">
@@ -121,8 +122,8 @@ export function DebriefScreen({
 
       <footer className="manifest-storage debrief-actions">
         {fastLaunch && <p className="debrief-fast-consent" id="debrief-fast-consent">
-          Fast Launch grants camera access for this dive. Frames stay local and SDK telemetry stays off.
-          Re-calibrating returns to the consent screen.
+          Fast Launch authorizes live play in Mission Select. The camera only opens when you launch a live mission.
+          Frames stay local and SDK telemetry stays off.
         </p>}
         <div className="debrief-file-actions">
           <button className="debrief-export" type="button" disabled={exporting || deleting || restarting} onClick={() => { void exportChart(); }}>
@@ -137,7 +138,7 @@ export function DebriefScreen({
           <button type="button" className={fastLaunch ? 'debrief-fast' : undefined} disabled={exporting || deleting || restarting}
             aria-describedby={fastLaunch ? 'debrief-fast-consent' : undefined} onClick={onDiveAgain}>
             <RotateCcw size={15} aria-hidden="true" />
-            {restarting ? 'Opening camera…' : fastLaunch ? 'Dive Again (Fast Launch)' : 'Dive Again'}
+            {restarting ? 'Opening camera…' : fastLaunch ? 'Mission Select (Fast Launch)' : 'Mission Select'}
           </button>
           <button type="button" disabled={exporting || deleting || restarting} onClick={onReturnToConsent}>
             <ArrowLeft size={15} aria-hidden="true" /> {fastLaunch ? 'Re-Calibrate Baseline (30s)' : 'Return to Consent'}

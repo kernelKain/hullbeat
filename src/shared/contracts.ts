@@ -120,6 +120,7 @@ export interface DiveEvent {
 }
 
 export interface DiveSessionLog {
+  levelId?: 1 | 2 | 3;
   schemaVersion: '1.0';
   startedAtIso: string;
   durationSec: number;

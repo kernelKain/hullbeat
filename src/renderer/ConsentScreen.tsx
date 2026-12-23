@@ -74,7 +74,7 @@ export function ConsentScreen({
           }}>
             <p className="manifest-kicker"><span /> 02 / AUTHORIZATION</p>
             <h2 id="manifest-approval-title">Choose your dive</h2>
-            <p>Grant access for this live session, or enter a playable offline dive with synthetic signals.</p>
+            <p>Approve live play or browse missions for an offline dive. The camera stays off until you launch a live mission.</p>
             {guidance && <div className="manifest-error" role="alert">
               <CircleAlert size={18} aria-hidden="true" />
               <div><strong>{guidance.title}</strong><p>{guidance.detail}</p><p>{guidance.action}</p></div>
@@ -92,10 +92,10 @@ export function ConsentScreen({
             </label>
             <div className="manifest-actions">
               <button className="manifest-begin" type="submit" disabled={!cameraConsent || starting}>
-                <Eye size={17} aria-hidden="true" /> {starting ? 'Starting…' : 'Begin Live Dive'} <ChevronRight size={17} aria-hidden="true" />
+                <Eye size={17} aria-hidden="true" /> Continue to Mission Select <ChevronRight size={17} aria-hidden="true" />
               </button>
               <button className="manifest-offline" type="button" disabled={starting} onClick={onLaunchFixture}>
-                <Radar size={17} aria-hidden="true" /> Launch Offline Fixture Console
+                <Radar size={17} aria-hidden="true" /> Browse Offline Missions
               </button>
             </div>
           </form>

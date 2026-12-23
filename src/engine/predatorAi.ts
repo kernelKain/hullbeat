@@ -33,6 +33,8 @@ interface PredatorInput {
   searchlightEnabled?: boolean;
   playerLit?: boolean;
   playerMoving?: boolean;
+  homeX?: number;
+  speedMultiplier?: number;
 }
 
 export const PULSE_AGGRO_THRESHOLD = 12;
@@ -61,8 +63,8 @@ export function centerY(x: number): number {
   return 90 * Math.sin(x * Math.PI / 500) + 16 * Math.sin(x * Math.PI / 250);
 }
 
-export function spawnPredator(sector: Sector): Predator {
-  return { x: (sector - 0.5) * 1000, y: 60, state: 'PATROL', target: null, loudMs: 0, quietMs: 0 };
+export function spawnPredator(sector: Sector, homeX = (sector - 0.5) * 1000): Predator {
+  return { x: homeX, y: 60, state: 'PATROL', target: null, loudMs: 0, quietMs: 0 };
 }
 
 function steer(from: Point, to: Point, maxDistance: number): Point {
@@ -81,9 +83,10 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
     return p;
   }
 
-  const home = spawnPredator(sector);
+  const home = spawnPredator(sector, input.homeX);
+  const speedMultiplier = input.speedMultiplier ?? 1;
   if (stunMs > 0) {
-    const { x, y } = steer(p, home, 64 * dtMs / 1000);
+    const { x, y } = steer(p, home, 64 * speedMultiplier * dtMs / 1000);
     return { x, y, state: 'RETREAT', target: null, loudMs: 0, quietMs: 0 };
   }
 
@@ -148,7 +151,7 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
   }
 
   const destination = state === 'PATROL' ? patrol : state === 'RETREAT' ? home : target ?? p;
-  const { x, y } = steer(p, destination, speed * dtMs / 1000);
+  const { x, y } = steer(p, destination, speed * speedMultiplier * dtMs / 1000);
   if (state === 'RETREAT' && x === home.x && y === home.y) return home;
   return { x, y, state, target, loudMs, quietMs, ...(searchlight && { searchlight }) };
 }

@@ -60,6 +60,17 @@ describe('DiveStore', () => {
     ].sort());
   });
 
+  it('stores a campaign log with five gates without relaxing the gate limit for other missions', async () => {
+    const composure = { grade: 'S', calmSeconds: 80, silentGates: 5, voiceCaches: 2, deepEchoPings: 3, deadSilentUses: 1 } as const;
+    const caldera = { ...log, levelId: 3 as const, composure };
+    const result = await store.exportDive(caldera, png);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(JSON.parse(await readFile(result.data.jsonPath, 'utf8'))).toEqual(caldera);
+    for (const levelId of [1, 2, 4]) {
+      expect(await store.exportDive({ ...caldera, levelId }, png)).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
+    }
+  });
+
   it.each([
     ['schema version', { schemaVersion: '9.0' }],
     ['blank start time', { startedAtIso: ' ' }],

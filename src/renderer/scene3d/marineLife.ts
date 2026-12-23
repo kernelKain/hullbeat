@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { CANYON_FORKS, canyonBoundsAt } from '../../engine/canyonNetwork';
+import type { LevelId } from '../../engine/campaign';
+import { canyonBoundsAt, canyonForks, canyonLength } from '../../engine/canyonNetwork';
 import { centerY, type Point } from '../../engine/predatorAi';
 
 const TAU = Math.PI * 2;
@@ -10,8 +11,6 @@ const ARM_COUNT = 8;
 const ARM_SEGMENTS = 6;
 const { clamp } = THREE.MathUtils;
 const UP = new THREE.Vector3(0, 1, 0);
-const SHELF = CANYON_FORKS[0]!;
-const NARROWS = CANYON_FORKS[1]!;
 const VISIBLE_RANGE = 490;
 const INK_DURATION = 4.4;
 
@@ -39,13 +38,16 @@ function fishGeometry(): THREE.BufferGeometry {
   return fish;
 }
 
-function createSchools(root: THREE.Group) {
+function createSchools(root: THREE.Group, levelId?: LevelId) {
   const geometry = fishGeometry();
   const material = new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false });
+  const [shelf, narrows] = canyonForks(levelId);
+  const shelfX = levelId ? (shelf!.startX + shelf!.endX) / 2 : 530;
+  const narrowsX = levelId ? narrows!.startX + 80 : 1340;
   return [
     { x: 260, y: 20, color: 0x80f9c8, road: null },
-    { x: 530, y: SHELF.northCenterY(530), color: 0x75ecff, road: SHELF.northCenterY },
-    { x: 1340, y: NARROWS.southCenterY(1340), color: 0xdbf6a6, road: NARROWS.southCenterY },
+    { x: shelfX, y: shelf!.northCenterY(shelfX), color: 0x75ecff, road: shelf!.northCenterY },
+    { x: narrowsX, y: narrows!.southCenterY(narrowsX), color: 0xdbf6a6, road: narrows!.southCenterY },
   ].map(({ x, y, color, road }) => {
     const fish = new THREE.InstancedMesh(geometry, material, FISH_COUNT);
     fish.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -66,13 +68,13 @@ function createSchools(root: THREE.Group) {
   });
 }
 
-function createOctopuses(root: THREE.Group, sphere: THREE.SphereGeometry) {
+function createOctopuses(root: THREE.Group, sphere: THREE.SphereGeometry, levelId?: LevelId) {
   const armsGeometry = new THREE.CylinderGeometry(0.77, 1.06, 1, 7);
   const skin = new THREE.MeshStandardMaterial({
     color: 0x965367, emissive: 0x36152f, emissiveIntensity: 0.84, roughness: 0.42, metalness: 0.15,
   });
   const eyes = glimmer(0xe691ff);
-  return CANYON_FORKS.map((fork) => {
+  return canyonForks(levelId).map((fork) => {
     const x = fork.startX + (fork.endX - fork.startX) * 0.35;
     const y = fork.islandCenterY(x) + fork.islandHalfWidthAt(x) + 4;
     const elevation = 7 + fork.envelope(x) * 7;
@@ -106,7 +108,7 @@ function createOctopuses(root: THREE.Group, sphere: THREE.SphereGeometry) {
   });
 }
 
-function createJellyfish(root: THREE.Group) {
+function createJellyfish(root: THREE.Group, levelId?: LevelId) {
   const bell = new THREE.SphereGeometry(1, 13, 8, 0, TAU, 0, Math.PI * 0.54);
   const colors = [0x69dfec, 0xc088e8].map((color) => new THREE.MeshBasicMaterial({
     color, transparent: true, opacity: 0.64, side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
@@ -131,15 +133,15 @@ function createJellyfish(root: THREE.Group) {
     cap.scale.y = 0.77;
     const tentacles = new THREE.LineSegments(strands, trails);
     group.add(tentacles);
-    const x = i === 6 ? 1315 : 208 + i * 131;
-    const fork = CANYON_FORKS.find((branch) => x > branch.startX && x < branch.endX);
+    const x = (i === 6 ? 1315 : 208 + i * 131) * canyonLength(levelId) / 3000;
+    const fork = canyonForks(levelId).find((branch) => x > branch.startX && x < branch.endX);
     const y = fork ? (i % 2 ? fork.northCenterY(x) : fork.southCenterY(x))
       : centerY(x) + (seeded(i * 37) - 0.5) * 113;
     return { group, cap, tentacles, x, y, phase: seeded(i * 43) * TAU, size: 1.6 + seeded(i * 48) * 1.6 };
   });
 }
 
-function createMantas(root: THREE.Group, sphere: THREE.SphereGeometry) {
+function createMantas(root: THREE.Group, sphere: THREE.SphereGeometry, levelId?: LevelId) {
   const material = new THREE.MeshStandardMaterial({
     color: 0x61808e, emissive: 0x18333c, roughness: 0.64, side: THREE.DoubleSide,
   });
@@ -150,7 +152,8 @@ function createMantas(root: THREE.Group, sphere: THREE.SphereGeometry) {
   fin.setIndex([0, 1, 5, 1, 2, 5, 2, 3, 5, 3, 4, 5, 4, 0, 5]);
   fin.computeVertexNormals();
   const tail = new THREE.ConeGeometry(0.42, 7.1, 6).rotateZ(Math.PI / 2);
-  return [418, 879, 1427, 2400].map((x, i) => {
+  return [418, 879, 1427, 2400].map((baseX, i) => {
+    const x = baseX * canyonLength(levelId) / 3000;
     const group = new THREE.Group();
     root.add(group);
     const body = mesh(group, sphere, material);
@@ -166,7 +169,7 @@ function createMantas(root: THREE.Group, sphere: THREE.SphereGeometry) {
   });
 }
 
-function createKelp(root: THREE.Group) {
+function createKelp(root: THREE.Group, levelId?: LevelId) {
   const geometry = new THREE.BufferGeometry();
   const verts: number[] = [], indices: number[] = [];
   const rows = 11;
@@ -183,8 +186,9 @@ function createKelp(root: THREE.Group) {
   const material = new THREE.MeshStandardMaterial({
     color: 0x2a7965, emissive: 0x0b3825, roughness: 0.88, side: THREE.DoubleSide,
   });
-  return [147, 229, 312, 390, 468, 514, 561, 623, 696, 805, 923].map((x, i) => {
-    const bounds = canyonBoundsAt(x);
+  return [147, 229, 312, 390, 468, 514, 561, 623, 696, 805, 923].map((baseX, i) => {
+    const x = baseX * canyonLength(levelId) / 3000;
+    const bounds = canyonBoundsAt(x, levelId);
     const y = i % 2 && bounds.island ? bounds.island.minY - 9 : bounds.minY + 12;
     const group = new THREE.Group();
     group.position.set(x, FLOOR, y);
@@ -202,12 +206,12 @@ function createKelp(root: THREE.Group) {
 
 export class MarineLifeSystem {
   private readonly root = new THREE.Group();
-  private readonly schools = createSchools(this.root);
+  private readonly schools: ReturnType<typeof createSchools>;
   private readonly sphere = new THREE.SphereGeometry(1, 14, 9);
-  private readonly octopuses = createOctopuses(this.root, this.sphere);
-  private readonly jellyfish = createJellyfish(this.root);
-  private readonly mantas = createMantas(this.root, this.sphere);
-  private readonly kelp = createKelp(this.root);
+  private readonly octopuses: ReturnType<typeof createOctopuses>;
+  private readonly jellyfish: ReturnType<typeof createJellyfish>;
+  private readonly mantas: ReturnType<typeof createMantas>;
+  private readonly kelp: ReturnType<typeof createKelp>;
   private readonly dummy = new THREE.Object3D();
   private readonly from = new THREE.Vector3();
   private readonly to = new THREE.Vector3();
@@ -215,7 +219,12 @@ export class MarineLifeSystem {
   private lastTime: number | null = null;
   private disposed = false;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, private readonly levelId?: LevelId) {
+    this.schools = createSchools(this.root, levelId);
+    this.octopuses = createOctopuses(this.root, this.sphere, levelId);
+    this.jellyfish = createJellyfish(this.root, levelId);
+    this.mantas = createMantas(this.root, this.sphere, levelId);
+    this.kelp = createKelp(this.root, levelId);
     this.root.name = 'marine-life';
     scene.add(this.root);
   }
@@ -251,7 +260,7 @@ export class MarineLifeSystem {
         const scatter = school.scatter;
         const x = school.x + Math.sin(phase) * (fish.radius + scatter * 19) + school.awayX * scatter * 13;
         const z = (school.road?.(x) ?? school.y) + Math.cos(phase) * (fish.depth + scatter * 11) + school.awayY * scatter * 12;
-        const bounds = canyonBoundsAt(x);
+        const bounds = canyonBoundsAt(x, this.levelId);
         let { minY, maxY } = bounds;
         if (bounds.island && school.road) {
           if (school.road(x) < bounds.island.minY) maxY = bounds.island.minY;

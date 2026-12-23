@@ -4,6 +4,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { DEAD_SILENT_CHARGE_MS, DEAD_SILENT_WINDOW_MS } from '../engine/biometricGameplay';
+import { CAMPAIGN_LEVELS, type LevelId } from '../engine/campaign';
 import { PULSE_AGGRO_THRESHOLD, type Point } from '../engine/predatorAi';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
@@ -137,6 +138,7 @@ function GlassCracksOverlay({ hull, reduced }: { hull: number; reduced: boolean 
 export interface SonarConsoleProps {
   mode?: 'fixture' | 'live';
   initialSector?: 1 | 2;
+  levelId?: LevelId;
   liveVideoRef?: RefObject<HTMLVideoElement | null>;
   liveStream?: MediaStream | null;
   cameraPreset?: CameraPreset;
@@ -149,18 +151,18 @@ export interface SonarConsoleProps {
   onTerminal?: () => void;
 }
 
-export function SonarConsole({ mode = 'fixture', initialSector = 2, ...props }: SonarConsoleProps) {
-  return <ConsoleSession key={`${mode}:${initialSector}`} mode={mode} initialSector={initialSector}
+export function SonarConsole({ mode = 'fixture', initialSector = 2, levelId, ...props }: SonarConsoleProps) {
+  return <ConsoleSession key={`${mode}:${initialSector}:${levelId ?? 0}`} mode={mode} initialSector={initialSector} levelId={levelId}
     {...props} />;
 }
 
 function ConsoleSession({
-  mode, initialSector, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, onCameraPresetChange, initialSensor, initialSample, onAbort, onComplete, onTerminal,
+  mode, initialSector, levelId, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, onCameraPresetChange, initialSensor, initialSample, onAbort, onComplete, onTerminal,
 }: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
   const live = mode === 'live';
   const canPreview = !live || !!liveVideoRef || !!liveStream;
   const [initial] = useState<DiveSession>(() => live
-    ? new LiveDive(initialSector, initialSensor, initialSample) : new FixtureDive(initialSector));
+    ? new LiveDive(initialSector, initialSensor, initialSample, levelId) : new FixtureDive(initialSector, levelId));
   const [view, setView] = useState(() => initial.tick(0, { x: 0, y: 0 }));
   const [paused, setPaused] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -370,7 +372,7 @@ function ConsoleSession({
   }, [fireTorpedo]);
 
   function restart(sector: 1 | 2) {
-    const next = live ? new LiveDive(sector) : new FixtureDive(sector);
+    const next = live ? new LiveDive(sector, undefined, null, levelId) : new FixtureDive(sector, levelId);
     simulation.current = next;
     scareDirector.current.reset();
     setScareUi({ banner: null, redAlertAlpha: 0 });
@@ -421,7 +423,7 @@ function ConsoleSession({
     let scene: AbyssalScene;
     try {
       const { width, height } = canvas.getBoundingClientRect();
-      scene = new AbyssalScene({ canvas, width, height, dpr: window.devicePixelRatio });
+      scene = new AbyssalScene({ canvas, width, height, dpr: window.devicePixelRatio, levelId });
       scene.setCameraMode(cameraModeRef.current);
     } catch {
       fallbackToSonar();
@@ -439,7 +441,7 @@ function ConsoleSession({
       if (scene3d.current === scene) scene3d.current = null;
       scene.dispose();
     };
-  }, [fallbackToSonar, use3D]);
+  }, [fallbackToSonar, levelId, use3D]);
 
   useEffect(() => {
     const video = pipVideoRef.current;
@@ -862,14 +864,14 @@ function ConsoleSession({
                 {(!webglSupported || webglFailed) && <p role="status">WebGL unavailable. Using 2D sonar.</p>}
                 <div className="hb-settings-actions">
                   {!live && <>
-                    <button type="button" onClick={() => restart(1)}><Play size={15} /> Start full dive</button>
-                    <button type="button" onClick={() => restart(2)}><RotateCcw size={15} /> Reset preview</button>
+                    <button type="button" onClick={() => restart(1)}><Play size={15} /> {levelId ? 'Restart mission' : 'Start full dive'}</button>
+                    {!levelId && <button type="button" onClick={() => restart(2)}><RotateCcw size={15} /> Reset preview</button>}
                   </>}
                   {onComplete && <button type="button" onClick={finishDive}>
                     <FileChartColumn size={15} /> {outcome ? 'View Strip Chart Debrief' : 'Finish & Debrief'}
                   </button>}
                   {onAbort && (!live || !onComplete) && <button type="button" onClick={onAbort}>
-                    <X size={15} /> {live ? 'End live dive' : 'Return to consent'}
+                    <X size={15} /> {live ? 'End live dive' : levelId ? 'Mission Select' : 'Return to consent'}
                   </button>}
                 </div>
                 <p>Render: {fps} FPS · {live ? 'Live IPC' : 'Fixture (camera off)'}</p>
@@ -893,7 +895,7 @@ function ConsoleSession({
           <div className="hb-vignette-hit" style={{ opacity: mineFlash }} aria-hidden="true" />
           <div className="hb-vignette-alert" style={{ opacity: isReduced ? 0 : scareUi.redAlertAlpha }} aria-hidden="true" />
           <div className="hb-vignette-pickup" style={{ opacity: supply ? Math.max(0, 1 - supplyAge / 1400) : 0 }} aria-hidden="true" />
-          <div className="hb-chart-heading">
+          <div className="hb-chart-heading" title={levelId ? CAMPAIGN_LEVELS[levelId].name : undefined}>
             <span>SECTOR 0{dive.sector} / 03</span>
             <h2>{title}</h2>
             <div className="hb-progress" aria-hidden="true">{SECTORS.map((sector, i) => <i key={sector} data-filled={i < dive.sector} />)}</div>
@@ -989,7 +991,7 @@ function ConsoleSession({
           )}
           {!use3D && <div className="hb-scale" aria-hidden="true"><i />100 m</div>}
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
-            {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
+            {Math.round(dive.lengthM - dive.player.x).toLocaleString('en-US')} m</div>
           {preview && canPreview && <section className={`hb-synthetic${live ? ' hb-live-pip' : ''}`} data-size={previewSize}
             aria-label={live ? 'Live optical preview' : 'Fixture optical preview'}>
             <div className="hb-pip-header">

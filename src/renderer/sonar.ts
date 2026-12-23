@@ -1,4 +1,5 @@
-import { CANYON_END_X, CANYON_FORKS, canyonBoundsAt, canyonOuterHalfWidthAt, type CanyonRoad } from '../engine/canyonNetwork';
+import type { LevelId } from '../engine/campaign';
+import { canyonBoundsAt, canyonForks, canyonOuterHalfWidthAt, sectorStart, type CanyonRoad } from '../engine/canyonNetwork';
 import { centerY, type Point } from '../engine/predatorAi';
 import type { DiveState } from '../engine/stealthEngine';
 import type { ConsoleFrame } from './fixtureDive';
@@ -8,7 +9,7 @@ const MINT = '#4fffb0';
 const AMBER = '#ffbf68';
 const RED = '#ff665e';
 
-type Projection = { x: (world: number) => number; y: (world: number) => number; scale: number };
+type Projection = { x: (world: number) => number; y: (world: number) => number; scale: number; levelId?: LevelId };
 
 function hash(seed: number): number {
   let n = Math.imul(seed ^ 0x47a831b2, 0x45d9f3b);
@@ -81,8 +82,8 @@ function grid(ctx: CanvasRenderingContext2D, w: number, h: number, p: Projection
   ctx.fill(bright);
 }
 
-function coast(world: number, side: number): number {
-  return centerY(world) + side * canyonOuterHalfWidthAt(world);
+function coast(world: number, side: number, levelId?: LevelId): number {
+  return centerY(world) + side * canyonOuterHalfWidthAt(world, levelId);
 }
 
 function drawLand(
@@ -91,9 +92,12 @@ function drawLand(
   const from = Math.floor((player.x - 0.36 * w / p.scale) / 5) * 5 - 5;
   const to = from + w / p.scale + 15;
   const samples: { x: number; px: number; edge: number }[] = [];
-  const sample = (x: number) => ({ x, px: p.x(x), edge: coast(x, side) });
+  const sample = (x: number) => ({ x, px: p.x(x), edge: coast(x, side, p.levelId) });
+  const boundaries = [sectorStart(2, p.levelId), sectorStart(3, p.levelId)];
   for (let x = from; x <= to; x += 5) {
-    if (x === 1000 || x === 2000) samples.push(sample(x - 0.001));
+    for (const boundary of boundaries) {
+      if (boundary > x - 5 && boundary <= x) samples.push(sample(boundary - 0.001), sample(boundary));
+    }
     samples.push(sample(x));
   }
   const shore = new Path2D();
@@ -147,7 +151,7 @@ function drawLand(
   ctx.beginPath();
   for (let i = Math.floor(from / 12); i <= Math.ceil(to / 12); i += 1) {
     const wx = i * 12;
-    const cy = coast(wx, side);
+    const cy = coast(wx, side, p.levelId);
     for (let j = 1; j <= 14; j += 1) {
       const value = hash(i * 3037 + j * 107 + side * 1201);
       if (value < 0.44) continue;
@@ -183,7 +187,7 @@ function drawForks(
   ctx: CanvasRenderingContext2D, w: number, h: number, p: Projection, road: CanyonRoad | null, ping: number,
 ) {
   ctx.save();
-  for (const fork of CANYON_FORKS) {
+  for (const fork of canyonForks(p.levelId)) {
     if (p.x(fork.startX) > w || p.x(fork.endX) < 0) continue;
     const steps = 48;
     const at = (i: number) => fork.startX + (fork.endX - fork.startX) * i / steps;
@@ -549,7 +553,7 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
   for (const gate of dive.listeningGates) {
     const gx = p.x(gate.x);
     if (gx < -10 || gx > w + 10) continue;
-    const { minY, maxY } = canyonBoundsAt(gate.x);
+    const { minY, maxY } = canyonBoundsAt(gate.x, dive.levelId);
     const top = p.y(minY);
     const bot = p.y(maxY);
     const aperture = p.y(gate.apertureY);
@@ -612,6 +616,7 @@ export function drawSonar(
     x: (x: number) => cx + (x - dive.player.x) * scale,
     y: (y: number) => cy + (y - dive.player.y) * scale,
     scale,
+    levelId: dive.levelId,
   };
   const t = reduced ? 0 : view.timeMs / 1000;
   const ping = Math.max(0, Math.min(1, (dive.pingUntilMs - dive.elapsedMs) / 4000));
@@ -658,8 +663,8 @@ export function drawSonar(
     ctx.stroke();
   }
 
-  const beaconX = p.x(CANYON_END_X);
-  const beaconY = p.y(centerY(CANYON_END_X));
+  const beaconX = p.x(dive.lengthM);
+  const beaconY = p.y(centerY(dive.lengthM));
   if (beaconX > 18 && beaconX < w - 18) {
     ctx.strokeStyle = '#9affd5b9';
     circle(ctx, beaconX, beaconY, 14);

@@ -33,6 +33,17 @@ function input(nowMs: number, overrides: Partial<DiveInput> = {}): DiveInput {
 }
 
 describe('stealth engine', () => {
+  it('moves the real extraction point and world features to the selected mission', () => {
+    const shelf = createDive(0, 1);
+    const caldera = createDive(0, 3);
+    expect(shelf).toMatchObject({ levelId: 1, lengthM: 3600 });
+    expect(caldera).toMatchObject({ levelId: 3, lengthM: 5200 });
+    expect(caldera.listeningGates.length).toBeGreaterThan(shelf.listeningGates.length);
+    expect(caldera.checkpointBuoys.map(({ x }) => x)).not.toEqual(shelf.checkpointBuoys.map(({ x }) => x));
+    const near = { ...caldera, sector: 3 as const, player: { x: 5198, y: centerY(5200), z: 0 } };
+    const result = stepDive(near, input(1000, { move: { x: 1, y: 0 } }));
+    expect(result).toMatchObject({ outcome: 'EXTRACTED', player: { x: 5200 } });
+  });
   it('restricts passive sight in a blackout and gives eye-shutter a fuller reveal than keyboard sonar', () => {
     const start = { ...createDive(), sector: 2 as const, player: { x: 1230, y: 90, z: 0 }, predator: spawnPredator(2) };
     const dark = stepDive(start, input(50));

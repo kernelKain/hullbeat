@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { CAMPAIGN_LEVELS } from '../engine/campaign';
 import { MAX_EXPORT_JSON_BYTES, MAX_EXPORT_PNG_BYTES, type ExportDiveResult, type IpcResult } from '../shared/contracts';
 
 const PNG_PREFIX = 'data:image/png;base64,';
@@ -33,18 +34,24 @@ function serializeLog(value: unknown): string | null {
   try {
     const keys = ['schemaVersion', 'startedAtIso', 'durationSec', 'restingBpm', 'peakDeltaBpm',
       'silentRunningGrade', 'outcome', 'sectorReached', 'track', 'bioSeries', 'events'];
-    if ((!hasKeys(value, keys) && !hasKeys(value, [...keys, 'composure']))
+    if (value && typeof value === 'object' && Object.hasOwn(value, 'levelId')) keys.push('levelId');
+    if (value && typeof value === 'object' && Object.hasOwn(value, 'composure')) keys.push('composure');
+    if (!hasKeys(value, keys)
       || value.schemaVersion !== '1.0'
       || typeof value.startedAtIso !== 'string' || !value.startedAtIso.trim()
       || !finite(value.durationSec) || value.durationSec < 0
       || (value.restingBpm !== null && !finite(value.restingBpm))
       || !finite(value.peakDeltaBpm) || !oneOf(value.silentRunningGrade, GRADES) || !oneOf(value.outcome, OUTCOMES)
       || (value.sectorReached !== 1 && value.sectorReached !== 2 && value.sectorReached !== 3)) return null;
+    const level = value.levelId;
+    if (Object.hasOwn(value, 'levelId') && level !== 1 && level !== 2 && level !== 3) return null;
+    const gateLimit = level === 1 || level === 2 || level === 3 ? CAMPAIGN_LEVELS[level].gateXs.length : 3;
     if (Object.hasOwn(value, 'composure')) {
       const c = value.composure;
       if (!hasKeys(c, ['grade', 'calmSeconds', 'silentGates', 'voiceCaches', 'deepEchoPings', 'deadSilentUses'])
         || !oneOf(c.grade, ['S', 'A', 'B', 'C']) || !finite(c.calmSeconds) || c.calmSeconds < 0 || c.calmSeconds > value.durationSec
-        || ![c.silentGates, c.voiceCaches].every((n) => finite(n) && Number.isInteger(n) && n >= 0 && n <= 3)
+        || !finite(c.silentGates) || !Number.isInteger(c.silentGates) || c.silentGates < 0 || c.silentGates > gateLimit
+        || !finite(c.voiceCaches) || !Number.isInteger(c.voiceCaches) || c.voiceCaches < 0 || c.voiceCaches > 3
         || ![c.deepEchoPings, c.deadSilentUses].every((n) => finite(n) && Number.isSafeInteger(n) && n >= 0)) return null;
     }
     if (!series(value.track, (entry) => hasKeys(entry, ['t', 'x', 'y', 'ringR', 'predatorDist'])

@@ -1,3 +1,4 @@
+import { CAMPAIGN_LEVELS, type LevelId } from './campaign';
 import type { Sector } from './predatorAi';
 
 export interface BlackoutZone {
@@ -24,6 +25,12 @@ export const CANYON_HAZARDS: DiveHazards = {
     { id: 'hadal-blackout', startX: 2290, endX: 2490 },
   ],
 };
+
+export function diveHazards(levelId?: LevelId): DiveHazards {
+  if (!levelId) return CANYON_HAZARDS;
+  const { searchlightSectors, blackouts } = CAMPAIGN_LEVELS[levelId];
+  return { searchlightSectors, blackoutZones: blackouts };
+}
 
 export function blackoutZoneAt(hazards: DiveHazards, x: number): BlackoutZone | null {
   return hazards.blackoutZones.find(zone => x >= zone.startX && x <= zone.endX) ?? null;

@@ -1,3 +1,5 @@
+import type { LevelId } from '../engine/campaign';
+import { roadFeatureY, sectorStart } from '../engine/canyonNetwork';
 import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
 import { ShutterDetector } from '../engine/shutterDetector';
 import { createDive, spawnCanyonPredator, stepDive, type DiveMove } from '../engine/stealthEngine';
@@ -40,7 +42,7 @@ export class LiveDive implements DiveSession {
   private pendingFlare = false;
   private view: ConsoleFrame;
 
-  constructor(sector: 1 | 2 = 1, initialSensor = new SensorNormalizer(), initialSample: NormalizedSample | null = null) {
+  constructor(sector: 1 | 2 = 1, initialSensor = new SensorNormalizer(), initialSample: NormalizedSample | null = null, levelId?: LevelId) {
     this.sensor = initialSensor;
     this.equalized = initialSample !== null;
     if (initialSample) {
@@ -48,9 +50,11 @@ export class LiveDive implements DiveSession {
       this.nowMs = this.lastArrivalNowMs = initialSample.monoMs;
       this.frame = { ...EMPTY_FRAME, monoMs: this.nowMs, sensorMode: this.normalized.sensorMode };
     }
-    const initial = createDive(this.nowMs);
+    const initial = createDive(this.nowMs, levelId);
+    const previewX = sectorStart(2, levelId) + 230;
+    const previewY = levelId ? roadFeatureY(previewX, 62, 8, levelId) : 90;
     const dive = sector === 2
-      ? { ...initial, sector, player: { x: 1230, y: 90, z: 0 }, predator: spawnCanyonPredator(2) }
+      ? { ...initial, sector, player: { x: previewX, y: previewY, z: 0 }, predator: spawnCanyonPredator(2, levelId) }
       : initial;
     this.view = { dive, frame: this.frame, deltaBpm: initialSample?.deltaBpm ?? null, cooldownMs: 0, timeMs: this.nowMs };
   }

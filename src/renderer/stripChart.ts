@@ -1,5 +1,5 @@
+import { canyonLength, canyonOuterHalfWidthAt, sectorStart } from '../engine/canyonNetwork';
 import { centerY } from '../engine/predatorAi';
-import { halfWidth, sectorAt } from '../engine/stealthEngine';
 import type { DiveEventType, DiveOutcome, DiveSessionLog } from '../shared/contracts';
 
 export const STRIP_WIDTH = 1600;
@@ -121,14 +121,14 @@ function header(ctx: Ctx, log: DiveSessionLog, synthetic: boolean) {
   line(ctx, 32, 112.5, 1568, 112.5, RULE);
 }
 
-const mapX = (x: number) => MAP.left + cap(x, 0, 3000) / 3000 * (MAP.right - MAP.left);
 const mapY = (y: number) => MAP.top + (cap(y, -220, 220) + 220) / 440 * (MAP.bottom - MAP.top);
 
-function wallTrace(ctx: Ctx, side: -1 | 1, edgeOffset: number) {
+function wallTrace(ctx: Ctx, side: -1 | 1, edgeOffset: number, mapX: (x: number) => number, levelId: DiveSessionLog['levelId']) {
+  const length = canyonLength(levelId);
   for (let i = 0; i <= 300; i += 1) {
-    const x = i * 10;
+    const x = i * length / 300;
     const center = centerY(x);
-    const width = halfWidth(sectorAt(x));
+    const width = canyonOuterHalfWidthAt(x, levelId);
     const y = center + side * (width + edgeOffset + (edgeOffset ? 4 * Math.sin(x / 43 + edgeOffset) : 0));
     if (i === 0) ctx.moveTo(mapX(x), mapY(y));
     else ctx.lineTo(mapX(x), mapY(y));
@@ -137,20 +137,23 @@ function wallTrace(ctx: Ctx, side: -1 | 1, edgeOffset: number) {
 
 function drawMap(ctx: Ctx, log: DiveSessionLog) {
   const { left, right, top, bottom } = MAP;
+  const length = canyonLength(log.levelId);
+  const mapX = (x: number) => left + cap(x, 0, length) / length * (right - left);
   box(ctx, 32, 122, 1536, 414, '#0a1913', RULE);
-  for (const [i, sector] of SECTORS.entries()) {
-    text(ctx, `0${i + 1} /`, mapX(i * 1000) + 11, 148, MINT, 13, 800);
-    text(ctx, sector, mapX(i * 1000) + 62, 148, CREAM, 17, 800);
+  for (const [index, sector] of SECTORS.entries()) {
+    const x = mapX(index * length / 3);
+    text(ctx, `0${index + 1} /`, x + 11, 148, MINT, 13, 800);
+    text(ctx, sector, x + 62, 148, CREAM, 17, 800);
   }
   ctx.save();
   ctx.beginPath(); ctx.rect(left, top, right - left, bottom - top); ctx.clip();
   ctx.fillStyle = '#081811';
   ctx.fillRect(left, top, right - left, bottom - top);
-  for (let x = 0; x <= 3000; x += 125) line(ctx, mapX(x), top, mapX(x), bottom, GRID);
+  for (let x = 0; x <= length; x += 125) line(ctx, mapX(x), top, mapX(x), bottom, GRID);
   for (let y = -200; y <= 200; y += 50) line(ctx, left, mapY(y), right, mapY(y), GRID);
   for (const side of [-1, 1] as const) {
     ctx.beginPath();
-    wallTrace(ctx, side, 0);
+    wallTrace(ctx, side, 0, mapX, log.levelId);
     ctx.lineTo(right, side < 0 ? top : bottom);
     ctx.lineTo(left, side < 0 ? top : bottom);
     ctx.closePath();
@@ -158,12 +161,12 @@ function drawMap(ctx: Ctx, log: DiveSessionLog) {
     ctx.fill();
     for (let band = 1; band <= 6; band += 1) {
       ctx.beginPath();
-      wallTrace(ctx, side, band * 11);
+      wallTrace(ctx, side, band * 11, mapX, log.levelId);
       ctx.strokeStyle = band % 2 ? '#294e3b' : '#1b392a';
       ctx.lineWidth = 1;
       ctx.stroke();
     }
-    ctx.beginPath(); wallTrace(ctx, side, 0); ctx.strokeStyle = '#619e81'; ctx.lineWidth = 1.7; ctx.stroke();
+    ctx.beginPath(); wallTrace(ctx, side, 0, mapX, log.levelId); ctx.strokeStyle = '#619e81'; ctx.lineWidth = 1.7; ctx.stroke();
   }
   const route = log.track;
   const start = route[0];
@@ -180,7 +183,10 @@ function drawMap(ctx: Ctx, log: DiveSessionLog) {
     ctx.fill();
   }
   ctx.setLineDash([7, 7]);
-  for (const x of [1000, 2000]) line(ctx, mapX(x), top, mapX(x), bottom, '#78ae92', 1.35);
+  for (const id of [2, 3] as const) {
+    const x = mapX(sectorStart(id, log.levelId));
+    line(ctx, x, top, x, bottom, '#78ae92', 1.35);
+  }
   ctx.setLineDash([]);
   let previous = start;
   for (const p of route) {
@@ -195,13 +201,15 @@ function drawMap(ctx: Ctx, log: DiveSessionLog) {
     ctx.fillRect(mapX(start.x) - 2, mapY(start.y) - 2, 4, 4);
   } else text(ctx, 'NO TRACK RECORDED', left + 18, bottom - 18, INK);
   for (const e of log.events) marker(ctx, e.type, mapX(e.x), mapY(e.y));
-  const beaconY = mapY(centerY(3000));
+  const beaconY = mapY(centerY(length));
   ctx.beginPath(); ctx.arc(right, beaconY, 9, 0, Math.PI * 2); ctx.strokeStyle = CREAM; ctx.lineWidth = 2; ctx.stroke();
   ctx.beginPath(); ctx.arc(right, beaconY, 3, 0, Math.PI * 2); ctx.fillStyle = MINT; ctx.fill();
   text(ctx, 'EXTRACTION BEACON', right - 175, beaconY - 16, CREAM, 12, 750);
   for (const y of [-200, 0, 200]) text(ctx, `${y}m`, 45, mapY(y) + 4, INK, 12);
   ctx.textAlign = 'center';
-  for (const x of [0, 500, 1000, 1500, 2000, 2500, 3000]) text(ctx, `${x}m`, mapX(x), 495, INK, 12);
+  const increment = length <= 3600 ? 500 : 1000;
+  for (let x = 0; x < length - increment / 3; x += increment) text(ctx, `${x}m`, mapX(x), 495, INK, 12);
+  text(ctx, `${length}m`, mapX(length), 495, INK, 12);
   ctx.textAlign = 'left';
   let keyX = 116;
   for (const type of LEGEND) {

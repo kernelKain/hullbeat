@@ -50,6 +50,7 @@ export class DiveRecorder {
   private readonly events: DiveEvent[] = [];
   private elapsedMs = 0;
   private sectorReached: DiveSessionLog['sectorReached'] = 1;
+  private levelId: DiveSessionLog['levelId'];
   private restingBpm: number | null = null;
   private peakDeltaBpm = 0;
   private sampleInterval = -1;
@@ -66,6 +67,7 @@ export class DiveRecorder {
   record({ dive, frame, deltaBpm }: RecorderFrame): void {
     const { elapsedMs, sector, predator, player, ringR, pingUntilMs, echo, outcome, status } = dive;
     if (!finite(elapsedMs) || elapsedMs < this.elapsedMs) return;
+    this.levelId = dive.levelId;
     this.elapsedMs = elapsedMs;
     if (sector > this.sectorReached) this.sectorReached = sector;
     const { pulseBpm, sensorMode } = frame;
@@ -121,6 +123,7 @@ export class DiveRecorder {
     });
     return {
       schemaVersion: '1.0',
+      ...(this.levelId ? { levelId: this.levelId } : {}),
       startedAtIso: this.startedAtIso,
       durationSec,
       restingBpm: this.restingBpm === null ? null : rounded(this.restingBpm),

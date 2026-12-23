@@ -1,10 +1,10 @@
-import { CANYON_FORKS } from '../engine/canyonNetwork';
+import { canyonForks } from '../engine/canyonNetwork';
 import type { DiveState } from '../engine/stealthEngine';
 
-export function junctionReadout({ player, activeRoad, listeningGates, resonanceCaches }: Pick<
-  DiveState, 'player' | 'activeRoad' | 'listeningGates' | 'resonanceCaches'
+export function junctionReadout({ player, activeRoad, listeningGates, resonanceCaches, levelId }: Pick<
+  DiveState, 'player' | 'activeRoad' | 'listeningGates' | 'resonanceCaches' | 'levelId'
 >) {
-  const fork = CANYON_FORKS.find((f) => player.x < f.endX && f.startX - player.x <= 370);
+  const fork = canyonForks(levelId).find((f) => player.x < f.endX && f.startX - player.x <= 370);
   const gate = listeningGates.find((g) => !g.unlocked && g.x - player.x >= -14 && g.x - player.x <= 300);
   const cacheDistance = Math.min(Infinity, ...resonanceCaches.filter((c) => !c.unlocked)
     .map((c) => Math.hypot(c.x - player.x, c.y - player.y)));

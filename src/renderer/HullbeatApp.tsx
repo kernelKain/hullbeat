@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { completeCampaignLevel, type LevelId } from '../engine/campaign';
 import type { ConsentConfig, DiveSessionLog, IpcResult, PreloadAPI, SensorErrorEvent } from '../shared/contracts';
 import { startCameraPump, type CameraPumpHandle } from './cameraCapture';
 import type { CameraLightStats, CameraPreset } from './cameraOptimizer';
@@ -13,9 +14,12 @@ import {
   summarizeDiveOpticalFeedback, type FastRediveBaseline, type OpticalCoaching,
 } from './fastRedive';
 import { FastRediveScreen } from './FastRediveScreen';
+import { LevelSelectScreen } from './LevelSelectScreen';
+import { canLaunchMission, getCampaignStorage, loadCampaignProgress, resetCampaignProgress,
+  saveCampaignProgress, type MissionMode } from './levelSelect';
 import { SonarConsole } from './SonarConsole';
 
-type Screen = 'CONSENT_REQUIRED' | 'EQUALIZING' | 'RELOCKING' | 'ACTIVE_DIVE' | 'OFFLINE_FIXTURE' | 'DEBRIEF';
+type Screen = 'CONSENT_REQUIRED' | 'LEVEL_SELECT' | 'EQUALIZING' | 'RELOCKING' | 'ACTIVE_DIVE' | 'OFFLINE_FIXTURE' | 'DEBRIEF';
 type ConsentError = Pick<SensorErrorEvent, 'code' | 'message'>;
 type Handoff = ReturnType<EqualizationTracker['handOff']>;
 
@@ -50,6 +54,10 @@ function releaseSession(session: LiveSession) {
 
 export function HullbeatApp() {
   const [screen, setScreen] = useState<Screen>('CONSENT_REQUIRED');
+  const [progress, setProgress] = useState(() => loadCampaignProgress(getCampaignStorage()));
+  const [levelId, setLevelId] = useState<LevelId>(1);
+  const [approvedConsent, setApprovedConsent] = useState<ConsentConfig | null>(null);
+  const [missionBaseline, setMissionBaseline] = useState<FastRediveBaseline | null>(null);
   const [logCount, setLogCount] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -125,7 +133,7 @@ export function HullbeatApp() {
       }
       if (!result.ok) {
         setSensorError({ code: result.code, message: result.message });
-        if (baseline) leaveDebrief(false);
+        if (baseline) setMissionBaseline(null);
         return;
       }
 
@@ -220,7 +228,7 @@ export function HullbeatApp() {
       if (activeSession.current) await stopLive(START_ERROR);
       else if (mounted.current) {
         setSensorError(START_ERROR);
-        if (baseline) leaveDebrief(false);
+        if (baseline) setMissionBaseline(null);
       }
     } finally {
       opening.current = false;
@@ -238,6 +246,8 @@ export function HullbeatApp() {
 
   function launchDive(active: LiveSession, next: Handoff) {
     active.stage = 'ACTIVE_DIVE';
+    setApprovedConsent(null);
+    setMissionBaseline(null);
     setHandoff(next);
     setScreen('ACTIVE_DIVE');
   }
@@ -269,6 +279,8 @@ export function HullbeatApp() {
     }
     if (mounted.current) {
       setSensorError(error);
+      setApprovedConsent(null);
+      setMissionBaseline(null);
       setScreen('CONSENT_REQUIRED');
     }
   }
@@ -297,6 +309,13 @@ export function HullbeatApp() {
       const released = !synthetic && terminalRelease.current ? await terminalRelease.current : null;
       const error = released?.error ?? null;
       if (!mounted.current) return;
+      if (log.levelId === levelId) {
+        const next = completeCampaignLevel(progress, levelId, log);
+        if (next !== progress) {
+          saveCampaignProgress(getCampaignStorage(), next);
+          setProgress(next);
+        }
+      }
       setHandoff(null);
       setLogCount(null);
       setStorageStatus(error ? 'Camera released. The desktop sensor session did not confirm shutdown.' : null);
@@ -327,10 +346,33 @@ export function HullbeatApp() {
     return `Saved dive ${result.data.diveId} · ${result.data.savedCount} local logs.`;
   }
 
-  function leaveDebrief(diveAgain: boolean) {
+  function returnToConsent() {
     cachedBaselineRef.current = null;
-    setScreen(diveAgain && debrief?.synthetic ? 'OFFLINE_FIXTURE' : 'CONSENT_REQUIRED');
+    setApprovedConsent(null);
+    setMissionBaseline(null);
+    setSensorError(null);
+    setScreen('CONSENT_REQUIRED');
     setDebrief(null);
+  }
+
+  function selectMission(config: ConsentConfig | null, baseline: FastRediveBaseline | null = null) {
+    setApprovedConsent(config?.cameraConsentGranted ? config : null);
+    setMissionBaseline(baseline);
+    setSensorError(null);
+    setDebrief(null);
+    setScreen('LEVEL_SELECT');
+  }
+
+  function launchMission(id: LevelId, mode: MissionMode) {
+    if (screen !== 'LEVEL_SELECT' || opening.current || !canLaunchMission(progress, id, mode, approvedConsent)) return;
+    setLevelId(id);
+    if (mode === 'live' && approvedConsent) {
+      void beginLive(approvedConsent, missionBaseline ?? undefined);
+    } else if (mode === 'fixture') {
+      setApprovedConsent(null);
+      setMissionBaseline(null);
+      setScreen('OFFLINE_FIXTURE');
+    }
   }
 
   async function deleteAllLogs() {
@@ -370,29 +412,33 @@ export function HullbeatApp() {
   const capturing = starting || screen === 'EQUALIZING' || screen === 'RELOCKING' || screen === 'ACTIVE_DIVE';
   return <>
     {capturing && <video ref={captureVideoRef} className="hb-hidden-capture" muted playsInline aria-hidden="true" />}
+    {screen === 'LEVEL_SELECT' && <LevelSelectScreen progress={progress} liveApproved={approvedConsent !== null}
+      fastLaunch={missionBaseline !== null} starting={starting} sensorError={sensorError}
+      onLaunch={launchMission} onBack={returnToConsent}
+      onReset={() => setProgress(resetCampaignProgress(getCampaignStorage()))} />}
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
       cameraPreset={cameraPreset} lightStats={lightStats} onCameraPresetChange={changeCameraPreset}
       notice={equalizationNotice} onEnter={enterDive} onAbort={() => { void stopLive(); }} />}
     {screen === 'RELOCKING' && relockBaseline && <FastRediveScreen baseline={relockBaseline}
       notice={equalizationNotice} onCancel={() => { void stopLive(); }} />}
-    {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} liveStream={liveStream}
+    {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} levelId={levelId} liveStream={liveStream}
       cameraPreset={cameraPreset} lightStats={lightStats} onCameraPresetChange={changeCameraPreset}
       initialSensor={handoff.sensor} initialSample={handoff.sample} onAbort={() => { void stopLive(); }}
       onTerminal={releaseCompletedDive} onComplete={(log) => { void completeDive(log, false); }} />}
     {screen === 'OFFLINE_FIXTURE' &&
-      <SonarConsole mode="fixture" initialSector={2} onAbort={() => setScreen('CONSENT_REQUIRED')}
+      <SonarConsole mode="fixture" initialSector={1} levelId={levelId} onAbort={() => selectMission(null)}
         onComplete={(log) => { void completeDive(log, true); }} />}
     {screen === 'DEBRIEF' && debrief && <DebriefScreen log={debrief.log} synthetic={debrief.synthetic} logCount={logCount}
       storageStatus={storageStatus} deleting={deleting} onExport={bridge ? exportDive : undefined}
       onDeleteAllLogs={bridge ? () => { void deleteAllLogs(); } : undefined}
       coaching={debrief.coaching} restarting={starting} fastLaunch={debrief.fastBaseline !== null}
       onDiveAgain={() => {
-        if (debrief.fastBaseline) void beginLive(createApprovedConsent(), debrief.fastBaseline);
-        else leaveDebrief(true);
+        if (debrief.fastBaseline) selectMission(createApprovedConsent(), debrief.fastBaseline);
+        else selectMission(null);
       }}
-      onReturnToConsent={() => leaveDebrief(false)} />}
+      onReturnToConsent={returnToConsent} />}
     {screen === 'CONSENT_REQUIRED' && <ConsentScreen starting={starting} deleting={deleting} hasNativeStore={!!bridge}
-      logCount={logCount} storageStatus={storageStatus} sensorError={sensorError} onBeginLive={beginLive}
-      onDeleteAllLogs={deleteAllLogs} onLaunchFixture={() => { setSensorError(null); setScreen('OFFLINE_FIXTURE'); }} />}
+      logCount={logCount} storageStatus={storageStatus} sensorError={sensorError} onBeginLive={selectMission}
+      onDeleteAllLogs={deleteAllLogs} onLaunchFixture={() => selectMission(null)} />}
   </>;
 }

@@ -1,3 +1,4 @@
+import { CAMPAIGN_LEVELS, LEVEL_IDS, type LevelId } from './campaign';
 import { centerY, type Point, type Sector } from './predatorAi';
 
 export type RoadSide = 'NORTH' | 'SOUTH';
@@ -48,26 +49,41 @@ export const CANYON_FORKS: readonly CanyonFork[] = [
   makeFork(3, 2160, 2580, 'OBSIDIAN ARCHWAY', 'MAGMA RAVINE'),
 ];
 
-export function sectorAt(x: number): Sector {
-  return x >= 2000 ? 3 : x >= 1000 ? 2 : 1;
+export function canyonLength(levelId?: LevelId): number {
+  return levelId ? CAMPAIGN_LEVELS[levelId].lengthM : CANYON_END_X;
+}
+
+export function sectorStart(sector: Sector, levelId?: LevelId): number {
+  return canyonLength(levelId) * (sector - 1) / 3;
+}
+
+export function sectorAt(x: number, levelId?: LevelId): Sector {
+  return x >= sectorStart(3, levelId) ? 3 : x >= sectorStart(2, levelId) ? 2 : 1;
+}
+
+const CAMPAIGN_FORKS = new Map(LEVEL_IDS.map(id => [id, CAMPAIGN_LEVELS[id].forks.map(fork =>
+  makeFork(sectorAt(fork.startX, id), fork.startX, fork.endX, fork.north, fork.south))] as const));
+
+export function canyonForks(levelId?: LevelId): readonly CanyonFork[] {
+  return levelId ? CAMPAIGN_FORKS.get(levelId)! : CANYON_FORKS;
 }
 
 export function halfWidth(sector: Sector): number {
   return HALF_WIDTHS[sector];
 }
 
-function forkAt(x: number): CanyonFork | undefined {
-  return CANYON_FORKS.find((fork) => x > fork.startX && x < fork.endX);
+function forkAt(x: number, levelId?: LevelId): CanyonFork | undefined {
+  return canyonForks(levelId).find((fork) => x > fork.startX && x < fork.endX);
 }
 
-export function canyonOuterHalfWidthAt(x: number): number {
-  return halfWidth(sectorAt(x)) + WALL_FLARE * (forkAt(x)?.envelope(x) ?? 0);
+export function canyonOuterHalfWidthAt(x: number, levelId?: LevelId): number {
+  return halfWidth(sectorAt(x, levelId)) + WALL_FLARE * (forkAt(x, levelId)?.envelope(x) ?? 0);
 }
 
-export function canyonBoundsAt(x: number): CanyonBounds {
+export function canyonBoundsAt(x: number, levelId?: LevelId): CanyonBounds {
   const center = centerY(x);
-  const width = canyonOuterHalfWidthAt(x);
-  const islandWidth = forkAt(x)?.islandHalfWidthAt(x) ?? 0;
+  const width = canyonOuterHalfWidthAt(x, levelId);
+  const islandWidth = forkAt(x, levelId)?.islandHalfWidthAt(x) ?? 0;
   const islandCenter = center + ISLAND_OFFSET;
   return {
     minY: center - width,
@@ -76,23 +92,23 @@ export function canyonBoundsAt(x: number): CanyonBounds {
   };
 }
 
-export function isInsideCanyon(x: number, y: number, padding = 0): boolean {
-  if (!(x >= 0 && x <= CANYON_END_X)) return false;
-  const { minY, maxY, island } = canyonBoundsAt(x);
+export function isInsideCanyon(x: number, y: number, padding = 0, levelId?: LevelId): boolean {
+  if (!(x >= 0 && x <= canyonLength(levelId))) return false;
+  const { minY, maxY, island } = canyonBoundsAt(x, levelId);
   return y - padding > minY && y + padding < maxY
     && (!island || y + padding < island.minY || y - padding > island.maxY);
 }
 
-export function activeRoadAt(x: number, y: number): CanyonRoad | null {
-  const fork = forkAt(x);
-  if (!fork || !isInsideCanyon(x, y)) return null;
+export function activeRoadAt(x: number, y: number, levelId?: LevelId): CanyonRoad | null {
+  const fork = forkAt(x, levelId);
+  if (!fork || !isInsideCanyon(x, y, 0, levelId)) return null;
   return y < fork.islandCenterY(x) ? fork.north : fork.south;
 }
 
-export function roadFeatureY(x: number, offset: number, radius: number): number {
+export function roadFeatureY(x: number, offset: number, radius: number, levelId?: LevelId): number {
   const preferred = centerY(x) + offset;
-  const { minY, maxY, island } = canyonBoundsAt(x);
-  if (!island) return preferred;
+  const { minY, maxY, island } = canyonBoundsAt(x, levelId);
+  if (!island) return levelId ? Math.max(minY + radius + 2, Math.min(maxY - radius - 2, preferred)) : preferred;
   const padding = radius + 2;
   const innerMin = offset < 0 ? minY : island.maxY;
   const innerMax = offset < 0 ? island.minY : maxY;
@@ -102,9 +118,9 @@ export function roadFeatureY(x: number, offset: number, radius: number): number 
 }
 
 export function resolveIslandCollision(
-  player: Point, velocity: Point, padding = 0, previous?: Point,
+  player: Point, velocity: Point, padding = 0, previous?: Point, levelId?: LevelId,
 ): { player: Point; velocity: Point } {
-  const fork = forkAt(player.x);
+  const fork = forkAt(player.x, levelId);
   if (!fork) return { player, velocity };
   const reference = previous && previous.x > fork.startX && previous.x < fork.endX ? previous : player;
   const side = reference.y <= fork.islandCenterY(reference.x) ? -1 : 1;

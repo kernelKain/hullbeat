@@ -15,13 +15,14 @@ import {
 } from './proceduralTextures';
 import { MarineLifeSystem } from './marineLife';
 import { createBiometricWorld, type ListeningGate } from '../../engine/biometricGameplay';
-import { CANYON_FORKS, canyonBoundsAt, canyonOuterHalfWidthAt, roadFeatureY, type CanyonFork } from '../../engine/canyonNetwork';
+import type { LevelId } from '../../engine/campaign';
+import { canyonBoundsAt, canyonForks, canyonLength, canyonOuterHalfWidthAt, roadFeatureY, sectorStart, type CanyonFork } from '../../engine/canyonNetwork';
 import { centerY, type Point, type Sector } from '../../engine/predatorAi';
 import { ARCH_ALTITUDE, ARCH_HALF_HEIGHT, createWorldFeatures, halfWidth, MAX_ALTITUDE, MOVE_PER_SECOND, sectorAt } from '../../engine/stealthEngine';
 import type { ConsoleFrame } from '../fixtureDive';
 
 export type CameraMode = 'chase' | 'cockpit';
-export interface AbyssalSceneOptions { canvas: HTMLCanvasElement; width: number; height: number; dpr?: number }
+export interface AbyssalSceneOptions { canvas: HTMLCanvasElement; width: number; height: number; dpr?: number; levelId?: LevelId }
 export interface ScareVisualState {
   shakeIntensity: number;
   brownoutFactor: number;
@@ -195,7 +196,7 @@ export function createSeamountGeometry(fork: CanyonFork): THREE.BufferGeometry {
   });
 }
 
-function addSeamounts(scene: THREE.Scene, rock: THREE.MeshStandardMaterial, wire: THREE.LineBasicMaterial) {
+function addSeamounts(scene: THREE.Scene, rock: THREE.MeshStandardMaterial, wire: THREE.LineBasicMaterial, levelId?: LevelId) {
   const reef = new THREE.IcosahedronGeometry(1, 0);
   const shaft = new THREE.CylinderGeometry(0.64, 1.22, 20, 7);
   const cap = new THREE.OctahedronGeometry(3.8);
@@ -210,7 +211,7 @@ function addSeamounts(scene: THREE.Scene, rock: THREE.MeshStandardMaterial, wire
   const ledges = colors.map((color) => new THREE.MeshStandardMaterial({
     color: rock.color, emissive: color, emissiveIntensity: 0.22, roughness: 0.77,
   }));
-  for (const fork of CANYON_FORKS) {
+  for (const fork of canyonForks(levelId)) {
     const geometry = createSeamountGeometry(fork);
     const basalt = rock.clone();
     basalt.color.setHex(mixHex(BIOMES[fork.sector].rockHex, 0x75989b, 0.48));
@@ -243,7 +244,7 @@ function addSeamounts(scene: THREE.Scene, rock: THREE.MeshStandardMaterial, wire
   }
 }
 
-function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: ProceduralTextureSet) {
+function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: ProceduralTextureSet, levelId?: LevelId) {
   const rock = new THREE.MeshStandardMaterial({
     color: BIOMES[1].rockHex,
     emissive: BIOMES[1].rockEmissiveHex,
@@ -255,16 +256,19 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
     side: THREE.DoubleSide,
   });
   const wire = new THREE.LineBasicMaterial({ color: MINT, transparent: true, opacity: 0, depthWrite: false });
-  const columns = Array.from({ length: 261 }, (_, i) => Math.min(3120, -120 + i * 12.5));
-  columns.push(999.99, 1000, 1999.99, 2000);
-  for (const fork of CANYON_FORKS) columns.push(fork.startX, fork.endX);
+  const end = canyonLength(levelId) + 120;
+  const ratio = canyonLength(levelId) / 3000;
+  const columns = Array.from({ length: Math.ceil((end + 120) / 12.5) + 1 }, (_, i) => Math.min(end, -120 + i * 12.5));
+  const transitions = [sectorStart(2, levelId), sectorStart(3, levelId)];
+  for (const x of transitions) columns.push(x - 0.01, x);
+  for (const fork of canyonForks(levelId)) columns.push(fork.startX, fork.endX);
   columns.sort((a, b) => a - b);
   const levels = [-24, -17, -8, 0, 10, 23, 34, 42];
   for (const side of [-1, 1]) {
     const wall = grid(columns.length, levels.length, (column, row) => {
       const x = columns[column]!;
       const y = levels[row]!;
-      const width = canyonOuterHalfWidthAt(x);
+      const width = canyonOuterHalfWidthAt(x, levelId);
       const noise = seed(Math.floor(x / 25) * 23 + row * 43 + side * 7);
       const relief = y === 0 || y === FLOOR ? 0 : Math.sin(x / 36 + row * 1.8) * 6 + (noise - 0.25) * 16;
       const height = row > 3 ? y + 5 * Math.sin(x / 48 + row * 0.7) + noise * 5 : y;
@@ -278,17 +282,17 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
     const x = columns[column]!;
     const across = row / 8 - 1;
     const relief = 2.4 * Math.sin(x / 40 + row * 0.7) * Math.cos(row * 1.5) * (1 - Math.abs(across));
-    return [x, FLOOR + relief, centerY(x) + across * (canyonOuterHalfWidthAt(x) + 1)];
+    return [x, FLOOR + relief, centerY(x) + across * (canyonOuterHalfWidthAt(x, levelId) + 1)];
   });
   const floorMaterial = createCausticFloorMaterial();
   scene.add(new THREE.Mesh(sediment, floorMaterial));
-  addSeamounts(scene, rock, wire);
+  addSeamounts(scene, rock, wire, levelId);
 
   // Sector 1 volumetric twilight sunbeam god-rays descending from surface
   const godRayGeo = new THREE.ConeGeometry(28, 128, 20, 1, true);
   const godRayMat = createVolumetricBeamMaterial(0x52f2df, 0.16);
   for (let i = 0; i < 7; i += 1) {
-    const x = 130 + i * 130;
+    const x = (130 + i * 130) * ratio;
     const z = centerY(x) + (i % 2 === 0 ? -24 : 26);
     const ray = new THREE.Mesh(godRayGeo, godRayMat);
     ray.position.set(x, 38, z);
@@ -300,9 +304,9 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
   const stalkGeo = new THREE.CylinderGeometry(0.35, 0.7, 7, 5);
   const stalkMat = new THREE.MeshStandardMaterial({ color: 0x14453d, roughness: 0.85 });
   for (let i = 0; i < 14; i += 1) {
-    const x = 160 + i * 60;
+    const x = (160 + i * 60) * ratio;
     const side = i % 2 === 0 ? 1 : -1;
-    const z = centerY(x) + side * (canyonOuterHalfWidthAt(x) - 18 - seed(i * 19) * 34);
+    const z = centerY(x) + side * (canyonOuterHalfWidthAt(x, levelId) - 18 - seed(i * 19) * 34);
     solid(scene, stalkGeo, stalkMat, [x, FLOOR + 3.5, z]);
     const bulb = glow(scene, sphere, i % 3 === 0 ? CYAN : MINT, 0.75, [x, FLOOR + 7.2, z]);
     bulb.scale.setScalar(1.3 + seed(i * 11) * 0.9);
@@ -313,31 +317,31 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
   const plateGeo = new THREE.BoxGeometry(22, 10, 3.2);
   const ribGeo = new THREE.TorusGeometry(9, 0.65, 6, 12, Math.PI);
   for (let i = 0; i < 8; i += 1) {
-    const x = 1090 + i * 112;
+    const x = (1090 + i * 112) * ratio;
     const side = i % 2 === 0 ? 1 : -1;
-    const z = centerY(x) + side * (canyonOuterHalfWidthAt(x) - 24);
+    const z = centerY(x) + side * (canyonOuterHalfWidthAt(x, levelId) - 24);
     const hullPlate = solid(scene, plateGeo, wreckSteel, [x, FLOOR + 4.2, z]);
     hullPlate.rotation.set(side * 0.25, side * 0.32, 0.14 * (i % 2 ? 1 : -1));
     const rib = solid(scene, ribGeo, wreckSteel, [x + 8, FLOOR + 1.5, z - side * 4]);
     rib.rotation.y = Math.PI / 2 + side * 0.2;
-    const crack = glow(scene, new THREE.BoxGeometry(16, 0.5, 2.2), AMBER, 0.62, [x - 14, FLOOR + 0.35, roadFeatureY(x - 14, -side * 22, 9)]);
+    const crack = glow(scene, new THREE.BoxGeometry(16, 0.5, 2.2), AMBER, 0.62, [x - 14, FLOOR + 0.35, roadFeatureY(x - 14, -side * 22, 9, levelId)]);
     crack.rotation.y = 0.4 * side;
   }
 
   // Sector 3 biome props: volcanic crimson magma fissures
   const magmaFissures: GlowMesh[] = [];
   for (let i = 0; i < 12; i += 1) {
-    const x = 2060 + i * 78;
+    const x = (2060 + i * 78) * ratio;
     const side = i % 2 === 0 ? 1 : -1;
-    const z = roadFeatureY(x, side * (16 + seed(i * 31) * 32), 13);
+    const z = roadFeatureY(x, side * (16 + seed(i * 31) * 32), 13, levelId);
     const fissure = glow(scene, new THREE.BoxGeometry(20 + seed(i * 7) * 14, 0.65, 2.6), i % 3 === 0 ? AMBER : RED, 0.72, [x, FLOOR + 0.4, z]);
     fissure.rotation.y = (seed(i * 13) - 0.5) * 1.1;
     magmaFissures.push(fissure);
   }
 
-  for (const x of [1000, 2000]) {
+  for (const [index, x] of transitions.entries()) {
     const center = centerY(x);
-    const w = halfWidth(sectorAt(x));
+    const w = halfWidth(sectorAt(x, levelId));
     const arch = new THREE.CatmullRomCurve3([
       new THREE.Vector3(x - 7, FLOOR, center - w),
       new THREE.Vector3(x - 2, 24, center - w + 3),
@@ -347,7 +351,7 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
       new THREE.Vector3(x - 7, FLOOR, center + w),
     ]);
     scene.add(new THREE.Mesh(new THREE.TubeGeometry(arch, 26, 8, 5, false), rock));
-    const color = x === 1000 ? AMBER : RED;
+    const color = index === 0 ? AMBER : RED;
     const beacon = glow(scene, new THREE.BoxGeometry(7, 3, 15), color, 0.93, [x - 13, 33, center]);
     beacon.rotation.z = -0.14;
     pointLight(scene, color, 460, 95, [x - 14, 27, center]);
@@ -355,9 +359,9 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
   return { wire, rock, floorMaterial, godRayMat, magmaFissures };
 }
 
-function extraction(scene: THREE.Scene) {
+function extraction(scene: THREE.Scene, endX: number) {
   const gate = new THREE.Group();
-  gate.position.set(3000, 5, centerY(3000));
+  gate.position.set(endX, 5, centerY(endX));
   scene.add(gate);
   const metal = new THREE.MeshStandardMaterial({
     color: 0x2c5047, metalness: 0.78, roughness: 0.34, emissive: 0x0c3a2f,
@@ -556,9 +560,9 @@ interface TorpedoVisual { root: THREE.Group; wake: GlowMesh }
 interface FlareVisual { root: THREE.Group; core: GlowMesh; halo: GlowMesh; light: THREE.PointLight }
 interface ExplosionVisual { root: THREE.Group; ring: GlowMesh; core: GlowMesh; shards: GlowMesh[]; dirs: XYZ[] }
 
-function bioLockIris(root: THREE.Group, gate: ListeningGate, steel: THREE.MeshStandardMaterial): GateVisual {
+function bioLockIris(root: THREE.Group, gate: ListeningGate, steel: THREE.MeshStandardMaterial, levelId?: LevelId): GateVisual {
   root.name = `Bio-Lock Iris ${gate.id}`;
-  const { minY, maxY } = canyonBoundsAt(gate.x);
+  const { minY, maxY } = canyonBoundsAt(gate.x, levelId);
   const r = gate.apertureRadius;
   const wall = new THREE.Shape();
   wall.moveTo(gate.apertureY - maxY, FLOOR - 4 - gate.apertureZ);
@@ -625,9 +629,9 @@ function bioLockIris(root: THREE.Group, gate: ListeningGate, steel: THREE.MeshSt
   return { blades, ring, segments, guides, opening: 0 };
 }
 
-function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry, basalt: ProceduralTextureSet, hullTex: ProceduralTextureSet) {
-  const layout = createWorldFeatures();
-  const bio = createBiometricWorld();
+function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry, basalt: ProceduralTextureSet, hullTex: ProceduralTextureSet, levelId?: LevelId) {
+  const layout = createWorldFeatures(levelId);
+  const bio = createBiometricWorld(levelId);
   const mines = new Map<string, MineVisual>();
   const supplies = new Map<string, BeaconVisual>();
   const checkpoints = new Map<string, BeaconVisual>();
@@ -718,7 +722,7 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
       const cap = solid(root, new THREE.DodecahedronGeometry(pillar.radius * 0.62, 0), pillarRockMat, [0, FLOOR + h - 4, 0]);
       cap.scale.set(1, 1.35, 1);
       // Bioluminescent mineral vein rings on spire
-      const vein = glow(root, new THREE.TorusGeometry(pillar.radius * 0.74, 0.42, 6, 18), pillar.x > 2000 ? RED : CYAN, 0.72, [0, -2, 0]);
+      const vein = glow(root, new THREE.TorusGeometry(pillar.radius * 0.74, 0.42, 6, 18), sectorAt(pillar.x, levelId) === 3 ? RED : CYAN, 0.72, [0, -2, 0]);
       vein.rotation.x = Math.PI / 2;
     } else if (pillar.kind === 'ARCH') {
       const span = pillar.radius + 9;
@@ -754,7 +758,7 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
   });
   for (const gate of bio.listeningGates) {
     const root = rootFor({ x: gate.x, y: gate.apertureY, z: gate.apertureZ });
-    gates.set(gate.id, bioLockIris(root, gate, pylonMat));
+    gates.set(gate.id, bioLockIris(root, gate, pylonMat, levelId));
   }
 
   // Phase K: 3 Crystalline Voice Resonance Caches (x = 580, 1490, 2320)
@@ -899,7 +903,7 @@ export class AbyssalScene {
   private pixelRatio: number;
   private disposed = false;
 
-  constructor({ canvas, width, height, dpr = globalThis.devicePixelRatio || 1 }: AbyssalSceneOptions) {
+  constructor({ canvas, width, height, dpr = globalThis.devicePixelRatio || 1, levelId }: AbyssalSceneOptions) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
     this.pixelRatio = dpr;
     try {
@@ -919,9 +923,9 @@ export class AbyssalScene {
       const ring = new THREE.TorusGeometry(1, 0.014, 6, 48);
       this.basaltTextures = createBasaltTextureSet();
       this.hullTextures = createHullMetalTextureSet();
-      this.trenchParts = trench(this.scene, sphere, this.basaltTextures);
-      this.marineLife = new MarineLifeSystem(this.scene);
-      this.airlock = extraction(this.scene);
+      this.trenchParts = trench(this.scene, sphere, this.basaltTextures, levelId);
+      this.marineLife = new MarineLifeSystem(this.scene, levelId);
+      this.airlock = extraction(this.scene, canyonLength(levelId));
       this.sub = submarine(this.scene, sphere, ring, this.hullTextures);
       this.predator = leviathan(this.scene, sphere, ring);
       const cone = new THREE.ConeGeometry(1, 1, 28, 1, true);
@@ -932,7 +936,7 @@ export class AbyssalScene {
       this.searchlight.visible = false;
       this.scene.add(this.searchlight);
       this.phantom = createPhantomSilhouette(this.scene);
-      this.features = worldObjects(this.scene, sphere, ring, this.basaltTextures, this.hullTextures);
+      this.features = worldObjects(this.scene, sphere, ring, this.basaltTextures, this.hullTextures, levelId);
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
       this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width), Math.max(1, height)), 0.34, 0.32, 0.88);
@@ -993,7 +997,8 @@ export class AbyssalScene {
     const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
 
     // 3-Sector biome transition
-    const biome = sectorBiomePalette(dive.player.x);
+    const legacyProgressX = dive.player.x * 3000 / dive.lengthM;
+    const biome = sectorBiomePalette(legacyProgressX);
     const fogHex = blackout ? 0x06090d : biome.fogHex;
     const baseDensity = sectorFogDensity(dive.sector);
     const density = blackout ? Math.max(baseDensity, 0.84 / blackout.sightRange) : baseDensity;
@@ -1008,7 +1013,7 @@ export class AbyssalScene {
     this.trenchParts.wire.color.setHex(deepEchoActive ? CYAN : biome.wireHex);
     this.trenchParts.wire.opacity = deepReveal ? 0.26 + 0.32 * scan : 0.16 * scan;
     this.trenchParts.floorMaterial.uniforms.uTime.value = t;
-    this.trenchParts.floorMaterial.uniforms.uSectorMix.value = clamp(dive.player.x / 1000, 0, 2);
+    this.trenchParts.floorMaterial.uniforms.uSectorMix.value = clamp(legacyProgressX / 1000, 0, 2);
     this.trenchParts.floorMaterial.uniforms.uFogColor.value.setHex(fogHex);
     this.trenchParts.floorMaterial.uniforms.uFogDensity.value = this.fog.density;
     this.trenchParts.floorMaterial.uniforms.uSubPos.value.set(...toWorldPosition(dive.player));
