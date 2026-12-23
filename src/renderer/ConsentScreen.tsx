@@ -1,4 +1,4 @@
-import { ChevronRight, CircleAlert, Database, Eye, LockKeyhole, Radio, Radar, ShieldCheck, Sun, Trash2, Video } from 'lucide-react';
+import { ChevronRight, CircleAlert, Database, Eye, LockKeyhole, Radio, Radar, ShieldCheck, Trash2, Video } from 'lucide-react';
 import { useState } from 'react';
 import { DEFAULT_CONSENT_CONFIG, type ConsentConfig, type SensorErrorEvent } from '../shared/contracts';
 import { createApprovedConsent, describeSensorError } from './consentHelpers';
@@ -32,11 +32,10 @@ export function ConsentScreen({
 }: ConsentScreenProps) {
   const [cameraConsent, setCameraConsent] = useState(false);
   const [enableTelemetry, setEnableTelemetry] = useState(DEFAULT_CONSENT_CONFIG.enableTelemetry);
-  const [bright, setBright] = useState(false);
   const guidance = sensorError ? describeSensorError(sensorError.code, sensorError.message) : null;
 
   return (
-    <main className={`manifest-shell${bright ? ' manifest-bright' : ''}`}>
+    <main className="manifest-shell">
       <span className="hb-bezel-mark" aria-hidden="true">HB–02 / PRE-DIVE MANIFEST</span>
       <i className="hb-screw hb-screw-nw" aria-hidden="true" /><i className="hb-screw hb-screw-ne" aria-hidden="true" />
       <i className="hb-screw hb-screw-sw" aria-hidden="true" /><i className="hb-screw hb-screw-se" aria-hidden="true" />
@@ -51,8 +50,6 @@ export function ConsentScreen({
             <h1>HULLBEAT</h1>
             <span className="manifest-badge">PRE-DIVE MANIFEST</span>
           </div>
-          <button type="button" className="manifest-bright-button" aria-label="Ring light fill" aria-pressed={bright}
-            title="Studio ring-light face fill" onClick={() => setBright((value) => !value)}><Sun size={17} aria-hidden="true" /><span>Ring light</span></button>
         </header>
 
         <div className="manifest-content">

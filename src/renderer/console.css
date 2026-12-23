@@ -13,16 +13,7 @@
   background: linear-gradient(180deg, #1b2a24, #0f1815);
   box-shadow: inset 0 1px 0 #314b40, inset 0 -2px 10px #040907;
   font: 13px/1.4 var(--font-mono);
-  transition: padding 200ms ease, background-color 200ms ease;
 }
-
-.console-shell.console-bright {
-  --bezel: clamp(44px, 6.8vh, 68px);
-  padding: clamp(44px, 6.8vh, 68px);
-  background: #fffaf0;
-  box-shadow: inset 0 0 36px #fff1cf, inset 0 0 4px #ffffff;
-}
-.console-shell.console-bright .hb-bezel-mark { color: #5b5241; text-shadow: none; }
 
 .console-screen {
   height: 100%;

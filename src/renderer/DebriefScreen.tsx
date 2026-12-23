@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, RotateCcw, Sun, Trash2 } from 'lucide-react';
+import { ArrowLeft, Download, RotateCcw, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { DiveEventType, DiveSessionLog } from '../shared/contracts';
 import { createSampleDiveLog } from './diveRecorder';
@@ -50,7 +50,6 @@ export function DebriefScreen({
   log, synthetic = false, logCount = null, storageStatus, deleting = false, restarting = false, fastLaunch = false, coaching = null,
   onExport, onDeleteAllLogs, onDiveAgain, onReturnToConsent,
 }: DebriefScreenProps) {
-  const [bright, setBright] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportStatus, setExportStatus] = useState<{ text: string; error: boolean } | null>(null);
   const drawing = useRef<HTMLCanvasElement>(null);
@@ -75,7 +74,7 @@ export function DebriefScreen({
   }
 
   const counts = Object.fromEntries(EVENT_LABELS.map(([type]) => [type, log.events.filter((event) => event.type === type).length]));
-  return <main className={`manifest-shell debrief-shell${bright ? ' manifest-bright' : ''}`}>
+  return <main className="manifest-shell debrief-shell">
     <span className="hb-bezel-mark" aria-hidden="true">HB–02 / POST-DIVE DEBRIEF</span>
     <i className="hb-screw hb-screw-nw" aria-hidden="true" /><i className="hb-screw hb-screw-ne" aria-hidden="true" />
     <i className="hb-screw hb-screw-sw" aria-hidden="true" /><i className="hb-screw hb-screw-se" aria-hidden="true" />
@@ -88,8 +87,6 @@ export function DebriefScreen({
           </svg>
           <h1>HULLBEAT</h1><span className="manifest-badge">POST-DIVE DEBRIEF</span>
         </div>
-        <button type="button" className="manifest-bright-button" aria-label="Ring light fill" aria-pressed={bright}
-          onClick={() => setBright((value) => !value)}><Sun size={17} aria-hidden="true" /><span>Ring light</span></button>
       </header>
 
       <div className="debrief-content">

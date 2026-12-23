@@ -1,7 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { startCameraPump } from './cameraCapture';
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 function makeFrame(center: number, edge: number): Uint8ClampedArray {
   const rgba = new Uint8ClampedArray(16 * 16 * 4);
@@ -14,7 +17,7 @@ function makeFrame(center: number, edge: number): Uint8ClampedArray {
   return rgba;
 }
 
-async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'continuous'], current = 'manual') {
+async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'continuous'], current = 'manual', hasVideoCallback = true) {
   const applyConstraints = vi.fn(async () => { throw new Error('unsupported'); });
   const track = {
     getCapabilities: () => ({ exposureMode: modes }),
@@ -30,17 +33,26 @@ async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'contin
     createElement: () => ({ getContext: () => ({ drawImage: () => {}, getImageData: () => ({ data: pixels }) }) }),
   });
   vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 2 });
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+  const scheduleRenderFrame = vi.fn((callback: FrameRequestCallback) => {
     nextFrame = callback;
     return 1;
   });
+  const scheduleVideoFrame = vi.fn((callback: VideoFrameRequestCallback) => {
+    nextFrame = (time) => callback(time, {} as VideoFrameCallbackMetadata);
+    return 2;
+  });
+  const cancelVideoFrame = vi.fn();
+  vi.stubGlobal('requestAnimationFrame', scheduleRenderFrame);
   vi.stubGlobal('cancelAnimationFrame', () => {});
 
   const onLowLightChange = vi.fn();
   const onLightStats = vi.fn();
   const onFrameBuffer = vi.fn(async (_rgba: ArrayBuffer) => {});
   const options = {
-    videoEl: { videoWidth: 16, videoHeight: 16, readyState: 2, play: async () => {} } as HTMLVideoElement,
+    videoEl: {
+      videoWidth: 16, videoHeight: 16, readyState: 2, play: async () => {},
+      ...(hasVideoCallback && { requestVideoFrameCallback: scheduleVideoFrame, cancelVideoFrameCallback: cancelVideoFrame }),
+    } as unknown as HTMLVideoElement,
     onFrameBuffer,
     onLowLightChange,
     onLightStats,
@@ -55,15 +67,55 @@ async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'contin
   return {
     advance,
     applyConstraints,
+    cancelVideoFrame,
     onFrameBuffer,
     onLowLightChange,
     onLightStats,
+    scheduleRenderFrame,
+    scheduleVideoFrame,
     setPreset: pump.setPreset,
     setPixels: (rgba: Uint8ClampedArray) => { pixels = rgba; },
     stop: pump.stop,
     track,
   };
 }
+
+it('pushes decoded video frames without scheduling an animation frame and reports their cadence', async () => {
+  const { advance, cancelVideoFrame, onFrameBuffer, onLightStats, scheduleRenderFrame, scheduleVideoFrame, stop } =
+    await setupCamera(makeFrame(120, 25));
+  try {
+    expect(scheduleVideoFrame).toHaveBeenCalledOnce();
+    for (let frame = 0; frame <= 15; frame += 1) await advance(100 + frame * (1000 / 30));
+    expect(onFrameBuffer).toHaveBeenCalledTimes(16);
+    expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({ pushFps: 30 }));
+    expect(scheduleRenderFrame).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+  expect(cancelVideoFrame).toHaveBeenCalledWith(2);
+  await advance(700);
+  expect(onFrameBuffer).toHaveBeenCalledTimes(16);
+});
+
+it('uses a 33 ms interval without video callbacks and cancels it on stop', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+  const { onFrameBuffer, onLightStats, scheduleRenderFrame, stop } =
+    await setupCamera(makeFrame(120, 25), [], 'manual', false);
+  try {
+    await vi.advanceTimersByTimeAsync(32);
+    expect(onFrameBuffer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onFrameBuffer).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(33 * 16);
+    expect(onFrameBuffer).toHaveBeenCalledTimes(17);
+    expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({ pushFps: 30 }));
+    expect(scheduleRenderFrame).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+  await vi.advanceTimersByTimeAsync(100);
+  expect(onFrameBuffer).toHaveBeenCalledTimes(17);
+});
 
 it('requests auto exposure once in low light and keeps pushing frames after rejection', async () => {
   let pixels = makeFrame(30, 210);

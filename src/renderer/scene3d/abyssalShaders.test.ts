@@ -40,8 +40,9 @@ describe('Phase M procedural textures, GLSL shaders, and bloom governor', () => 
     expect(gov.shouldUseBloom(false)).toBe(true);
     expect(gov.shouldUseBloom(true)).toBe(false);
 
-    // Sustained >28ms frames (under ~35 FPS) triggers graceful fallback
-    for (let i = 0; i < 40; i += 1) gov.recordFrameMs(36);
+    gov.recordFrameMs(23);
+    expect(gov.shouldUseBloom(false)).toBe(true);
+    for (let i = 0; i < 40; i += 1) gov.recordFrameMs(23);
     expect(gov.shouldUseBloom(false)).toBe(false);
   });
 });

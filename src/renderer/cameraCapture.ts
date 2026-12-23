@@ -26,13 +26,14 @@ export interface CameraPumpHandle {
 }
 
 const LIGHT_SAMPLE_INTERVAL_MS = 500;
+const PUSH_FPS_WINDOW_MS = 1000;
 const LOW_LIGHT_LUMA = 60;
 const RECOVERED_LIGHT_LUMA = 72;
 
 export async function startCameraPump(options: CameraPumpOptions): Promise<CameraPumpHandle> {
   const width = options.width ?? 640;
   const height = options.height ?? 480;
-  const minIntervalMs = Math.floor(1000 / (options.targetFps ?? 30));
+  const targetFps = options.targetFps ?? 30;
   const { signal, videoEl } = options;
   signal?.throwIfAborted();
 
@@ -40,7 +41,7 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
     video: {
       width: { ideal: width },
       height: { ideal: height },
-      frameRate: { ideal: 30, min: 20 },
+      frameRate: { ideal: targetFps, min: Math.min(20, targetFps), max: targetFps },
     },
     audio: false,
   });
@@ -77,9 +78,11 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
 
   let stopped = false;
   let inFlight = false;
-  let rafId = 0;
-  let lastCaptureMs = 0;
+  let videoFrameId: number | undefined;
+  let timer: ReturnType<typeof setInterval> | undefined;
   let lastLightSampleMs = -Infinity;
+  let firstPushMs: number | undefined;
+  const pushTimes: number[] = [];
   let lowLight: boolean | undefined;
   let exposureRequested = false;
   const optimizer = new CameraOptimizer(options.preset ?? 'auto');
@@ -88,10 +91,7 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
 
   const tick = (nowMs: number) => {
     if (stopped) return;
-    rafId = requestAnimationFrame(tick);
-
     if (inFlight || videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
-    if (nowMs - lastCaptureMs < minIntervalMs) return;
 
     const vw = videoEl.videoWidth || width;
     const vh = videoEl.videoHeight || height;
@@ -102,6 +102,9 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
 
     ctx.drawImage(videoEl, 0, 0, vw, vh);
     const img = ctx.getImageData(0, 0, vw, vh);
+    firstPushMs ??= nowMs;
+    while ((pushTimes[0] ?? Infinity) <= nowMs - PUSH_FPS_WINDOW_MS) pushTimes.shift();
+    pushTimes.push(nowMs);
     if (nowMs - lastLightSampleMs >= LIGHT_SAMPLE_INTERVAL_MS) {
       lastLightSampleMs = nowMs;
       const lighting = analyzeFrameLighting(img.data, vw, vh);
@@ -117,14 +120,17 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
         options.onLowLightChange(dim);
       }
       const preset = optimizer.getPreset();
+      const elapsedMs = nowMs - firstPushMs;
+      const pushFps = elapsedMs === 0 ? 0 : Math.round(elapsedMs < PUSH_FPS_WINDOW_MS
+        ? (pushTimes.length - 1) * 1000 / elapsedMs : pushTimes.length);
       options.onLightStats?.({
         luma: Math.round(lighting.faceLuma),
         bgLuma: Math.round(lighting.bgLuma),
         backlit: lighting.backlit,
-        gain, preset,
+        gain, preset, pushFps,
         statusLabel: lighting.backlit
           ? preset === 'raw' ? 'BACKLIT · USE FRONT LIGHT' : 'BACKLIT · SHADOW LIFT ON'
-          : dim ? 'LOW LIGHT · USE RING LIGHT' : 'CLEAR',
+          : dim ? 'LOW LIGHT · USE FRONT LIGHT' : 'CLEAR',
       });
     }
 
@@ -134,7 +140,6 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
     const rawTsUs = epochOffsetUs + Math.round(performance.now() * 1000);
     const tsUs = rawTsUs > lastTsUs ? rawTsUs : lastTsUs + 1;
     lastTsUs = tsUs;
-    lastCaptureMs = nowMs;
 
     inFlight = true;
     void options
@@ -149,7 +154,26 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
       });
   };
 
-  rafId = requestAnimationFrame(tick);
+  if (typeof videoEl.requestVideoFrameCallback === 'function') {
+    const nextVideoFrame: VideoFrameRequestCallback = (nowMs) => {
+      if (stopped) return;
+      videoFrameId = videoEl.requestVideoFrameCallback(nextVideoFrame);
+      tick(nowMs);
+    };
+    videoFrameId = videoEl.requestVideoFrameCallback(nextVideoFrame);
+  } else {
+    timer = setInterval(() => tick(performance.now()), Math.floor(1000 / targetFps));
+  }
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    signal?.removeEventListener('abort', stop);
+    if (videoFrameId !== undefined) videoEl.cancelVideoFrameCallback(videoFrameId);
+    if (timer !== undefined) clearInterval(timer);
+    release();
+  };
+  signal?.addEventListener('abort', stop, { once: true });
 
   return {
     stream,
@@ -158,11 +182,6 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
       const track = stream.getVideoTracks()[0];
       if (track) void tuneCameraTrack(track, preset);
     },
-    stop: () => {
-      if (stopped) return;
-      stopped = true;
-      if (rafId) cancelAnimationFrame(rafId);
-      release();
-    },
+    stop,
   };
 }

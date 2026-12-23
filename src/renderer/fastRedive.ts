@@ -8,6 +8,8 @@ const REPEATED_HINT_COUNT = 3;
 const MULTIPLE_FACES = 2;
 const LOW_LIGHT = 5;
 const CHEST_OUT_OF_FRAME = 7;
+const LOW_FRAME_RATE = 11;
+const MIN_LIVE_PULSE_CONFIDENCE = 10;
 
 export interface FastRediveBaseline {
   restingBpm: number;
@@ -18,7 +20,9 @@ export interface DiveOpticalFeedback {
   chestHintCount: number;
   multiFaceHintCount: number;
   lowLightFrames: number;
-  validPulseSamples: number;
+  livePulseSamples: number;
+  highConfPulseSamples: number;
+  lowFpsHints: number;
 }
 
 export interface OpticalCoaching {
@@ -40,7 +44,10 @@ export function getFastRediveDecision(elapsedMs: number, frame: BiometricFrame |
 }
 
 export class DiveOpticalMonitor {
-  readonly counts: DiveOpticalFeedback = { chestHintCount: 0, multiFaceHintCount: 0, lowLightFrames: 0, validPulseSamples: 0 };
+  readonly counts: DiveOpticalFeedback = {
+    chestHintCount: 0, multiFaceHintCount: 0, lowLightFrames: 0,
+    livePulseSamples: 0, highConfPulseSamples: 0, lowFpsHints: 0,
+  };
   private lastMs = -Infinity;
 
   observe(frame: BiometricFrame, dimOrBacklit: boolean): void {
@@ -49,9 +56,11 @@ export class DiveOpticalMonitor {
     if (frame.opticalCode === CHEST_OUT_OF_FRAME) this.counts.chestHintCount += 1;
     if (frame.opticalCode === MULTIPLE_FACES) this.counts.multiFaceHintCount += 1;
     if (dimOrBacklit || frame.opticalCode === LOW_LIGHT) this.counts.lowLightFrames += 1;
-    if ((frame.opticalCode === 0 || frame.opticalCode === CHEST_OUT_OF_FRAME) && frame.pulseStable && frame.pulseConf > 0
+    if (frame.opticalCode === LOW_FRAME_RATE) this.counts.lowFpsHints += 1;
+    if (Number.isFinite(frame.pulseConf) && frame.pulseConf >= MIN_LIVE_PULSE_CONFIDENCE
         && sanitizeFiniteNumber(frame.pulseBpm, PULSE_BPM_RANGE.min, PULSE_BPM_RANGE.max) !== null) {
-      this.counts.validPulseSamples += 1;
+      this.counts.livePulseSamples += 1;
+      if (frame.pulseStable) this.counts.highConfPulseSamples += 1;
     }
   }
 }
@@ -60,7 +69,13 @@ export function summarizeDiveOpticalFeedback(counts: DiveOpticalFeedback): Optic
   const tips: string[] = [];
   if (counts.chestHintCount >= REPEATED_HINT_COUNT) tips.push('Sit upright and keep your upper chest in the camera frame.');
   if (counts.multiFaceHintCount >= REPEATED_HINT_COUNT) tips.push('Keep only one face in view, including reflections.');
-  if (counts.lowLightFrames >= REPEATED_HINT_COUNT) tips.push('Face a light or turn on Ring light; move bright windows out of the background.');
-  if (counts.validPulseSamples === 0) tips.push('No stable pulse was recorded. Hold still and re-calibrate after adjusting your setup.');
+  if (counts.lowLightFrames >= REPEATED_HINT_COUNT) tips.push('Face a light and move bright windows out of the background.');
+  if (counts.livePulseSamples === 0) {
+    tips.push(counts.lowFpsHints >= REPEATED_HINT_COUNT
+      ? 'No usable pulse signal: camera frame rate was too low (<25 FPS). Close other camera apps or select a 30 FPS camera mode, then recalibrate.'
+      : 'No usable pulse signal. Improve front lighting, center your face, and hold still while recalibrating.');
+  } else if (counts.highConfPulseSamples < REPEATED_HINT_COUNT) {
+    tips.push('Pulse detected with low confidence overall. Face a steady light and hold still for a stronger lock.');
+  }
   return { needsRecalibration: tips.length > 0, tips };
 }

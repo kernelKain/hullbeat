@@ -200,9 +200,9 @@ export class BloomPerformanceGovernor {
   recordFrameMs(frameMs: number): void {
     if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs > 250) return;
     this.rollingFrameMs = this.rollingFrameMs * 0.9 + frameMs * 0.1;
-    if (this.rollingFrameMs > 28) {
+    if (this.rollingFrameMs > 22) {
       this.slowStreak += 1;
-      if (this.slowStreak >= 24) this.bloomDisabledForPerf = true;
+      if (this.slowStreak >= 12) this.bloomDisabledForPerf = true;
     } else if (this.rollingFrameMs < 21) {
       this.slowStreak = Math.max(0, this.slowStreak - 1);
     }

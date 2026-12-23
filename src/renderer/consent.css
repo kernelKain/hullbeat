@@ -11,15 +11,7 @@
   box-shadow: inset 0 1px 0 #314b40, inset 0 -2px 10px #040907;
   color: var(--manifest-text);
   font: 14px/1.5 var(--font-prose);
-  transition: padding 200ms ease, background-color 200ms ease;
 }
-
-.manifest-shell.manifest-bright {
-  --bezel: clamp(44px, 6.8vh, 68px);
-  background: #fffaf0;
-  box-shadow: inset 0 0 36px #fff1cf, inset 0 0 4px #ffffff;
-}
-.manifest-shell.manifest-bright .hb-bezel-mark { color: #5b5241; text-shadow: none; }
 
 .manifest-screen {
   min-height: calc(100dvh - 2 * var(--bezel));
@@ -99,7 +91,6 @@
   background: #17261f;
   color: #a1b8ac;
 }
-.manifest-screen .manifest-bright-button[aria-pressed="true"] { color: #ffe4a7; border-color: #b18c5e; }
 
 .manifest-content {
   width: min(100%, 1320px);
@@ -225,8 +216,6 @@
   .manifest-brand .hb-emblem { width: 24px; }
   .manifest-brand h1 { font-size: 17px; letter-spacing: 0.055em; }
   .manifest-badge { font-size: 8px; padding-inline: 4px; }
-  .manifest-bright-button span { display: none; }
-  .manifest-screen .manifest-bright-button { width: 34px; padding-inline: 5px; }
   .manifest-disclosures { grid-template-columns: minmax(0, 1fr); }
   .manifest-disclosures li:nth-child(even) { border-left: 0; }
   .manifest-disclosures li + li { border-top: 1px solid var(--manifest-line); }

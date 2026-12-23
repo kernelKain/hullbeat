@@ -2,6 +2,7 @@ import { Activity, ArrowRight, Check, Circle, Eye, ScanFace, Sun, VolumeX, Waves
 import { useEffect, useRef, useState } from 'react';
 import type { BiometricFrame } from '../shared/contracts';
 import { previewCssFilter, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
+import { CameraSignalReadout } from './CameraSignalReadout';
 import { EQUALIZATION_TARGET_MS, PULSE_LOCK_TARGET_MS, EqualizationTracker, INITIAL_EQUALIZATION, type EqualizationSnapshot } from './equalization';
 import { SonarConsole } from './SonarConsole';
 import './consent.css';
@@ -13,9 +14,7 @@ interface EqualizationScreenProps {
   lowLight?: boolean;
   cameraPreset?: CameraPreset;
   lightStats?: CameraLightStats | null;
-  ringLight?: boolean;
   onCameraPresetChange?: (preset: CameraPreset) => void;
-  onRingLightChange?: (on: boolean) => void;
   previewMode?: 'live' | 'synthetic';
   notice?: string | null;
   onEnter: () => void;
@@ -49,15 +48,8 @@ function FrameGuide({ synthetic }: { synthetic: boolean }) {
 }
 
 export function EqualizationScreen({
-  snapshot, liveStream, lowLight = false, cameraPreset = 'auto', lightStats = null, ringLight, onCameraPresetChange, onRingLightChange, previewMode = 'live', notice, onEnter, onAbort, previewProfile, onPreviewProfile,
+  snapshot, liveStream, lowLight = false, cameraPreset = 'auto', lightStats = null, onCameraPresetChange, previewMode = 'live', notice, onEnter, onAbort, previewProfile, onPreviewProfile,
 }: EqualizationScreenProps) {
-  const [localRing, setLocalRing] = useState(false);
-  const bright = ringLight ?? localRing;
-  const toggleRing = () => {
-    const next = !bright;
-    setLocalRing(next);
-    onRingLightChange?.(next);
-  };
   const videoRef = useRef<HTMLVideoElement>(null);
   const synthetic = previewMode === 'synthetic';
   useEffect(() => {
@@ -77,7 +69,7 @@ export function EqualizationScreen({
     { label: 'Cabin Silence', Icon: VolumeX, ok: snapshot.silentOk },
   ];
 
-  return <main className={`manifest-shell equalization-shell${bright ? ' manifest-bright' : ''}`}>
+  return <main className="manifest-shell equalization-shell">
     <span className="hb-bezel-mark" aria-hidden="true">HB–02 / DIVE EQUALIZATION</span>
     <i className="hb-screw hb-screw-nw" aria-hidden="true" /><i className="hb-screw hb-screw-ne" aria-hidden="true" />
     <i className="hb-screw hb-screw-sw" aria-hidden="true" /><i className="hb-screw hb-screw-se" aria-hidden="true" />
@@ -90,8 +82,6 @@ export function EqualizationScreen({
           </svg>
           <h1>HULLBEAT</h1><span className="manifest-badge">DIVE EQUALIZATION</span>
         </div>
-        <button type="button" className="manifest-bright-button" aria-label="Ring light fill" aria-pressed={bright}
-          title="Studio ring-light face fill" onClick={toggleRing}><Sun size={17} aria-hidden="true" /><span>Ring light</span></button>
       </header>
 
       <div className="equalization-content">
@@ -109,11 +99,12 @@ export function EqualizationScreen({
               {snapshot.framingOk ? 'FRAMING LOCKED — OK' : snapshot.opticalHint || 'WAITING FOR OPTICAL LOCK'}
             </div>
           </div>
-          {!synthetic && <div className="equalization-cam-bar">
-            <span className="equalization-luma-badge" data-low={lowLight || lightStats?.backlit}>
+          <div className="equalization-cam-bar">
+            <CameraSignalReadout pushFps={lightStats?.pushFps} pulseConf={snapshot.latestFrame ? snapshot.pulseConf : null} />
+            {!synthetic && <span className="equalization-luma-badge" data-low={lowLight || lightStats?.backlit}>
               <span role="status">{lightStats?.statusLabel ?? 'FACE LIGHT: CALIBRATING…'}</span>
               {lightStats && ` · FACE LIGHT ${lightStats.luma}/255`}
-            </span>
+            </span>}
             {onCameraPresetChange && <label>CAM ENHANCE&nbsp;
               <select aria-label="Camera enhancement preset" value={cameraPreset}
                 onChange={(e) => onCameraPresetChange(e.currentTarget.value as CameraPreset)}>
@@ -123,7 +114,7 @@ export function EqualizationScreen({
                 <option value="raw">Raw Sensor</option>
               </select>
             </label>}
-          </div>}
+          </div>
           <p className="equalization-caption">Center your face and upper chest in the guide. If the background is brighter than your face, try turning toward a light.</p>
           {synthetic && onPreviewProfile && <label className="equalization-profile">Signal profile
             <select value={previewProfile} onChange={(event) => onPreviewProfile(event.currentTarget.value === 'obscured' ? 'obscured' : 'steady')}>
@@ -149,7 +140,7 @@ export function EqualizationScreen({
               <span className="equalization-check-state">{ok ? 'Ready' : 'Waiting'}</span>
             </li>)}
           </ul>
-          {lowLight && <p className="equalization-hint">Dim room detected — toggle Ring light above for warm studio face fill, or switch Cam Enhance to Low-Light Boost.</p>}
+          {lowLight && <p className="equalization-hint">Dim room detected — face a steady light, or try Low-Light Boost under Cam Enhance.</p>}
           <dl className="equalization-readouts">
             <div><dt><Activity size={15} aria-hidden="true" /> Live pulse</dt>
               <dd><strong>{number(snapshot.pulseBpm)}</strong> BPM <span>{number(snapshot.pulseConf)}% confidence</span></dd>

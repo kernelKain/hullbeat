@@ -915,7 +915,7 @@ export class AbyssalScene {
 
   resize(width: number, height: number, dpr = this.pixelRatio): void {
     if (this.disposed || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
-    this.pixelRatio = Number.isFinite(dpr) ? clamp(dpr, 0.5, 2) : 1;
+    this.pixelRatio = Number.isFinite(dpr) && dpr > 0 ? Math.min(dpr, 1.25) : 1;
     if (this.renderer.getPixelRatio() !== this.pixelRatio) this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
     this.composer?.setPixelRatio(this.pixelRatio);

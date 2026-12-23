@@ -12,7 +12,8 @@ export interface CameraLightStats {
   backlit: boolean;
   gain: number;
   preset: CameraPreset;
-  statusLabel: 'CLEAR' | 'BACKLIT · SHADOW LIFT ON' | 'BACKLIT · USE FRONT LIGHT' | 'LOW LIGHT · USE RING LIGHT';
+  pushFps: number;
+  statusLabel: 'CLEAR' | 'BACKLIT · SHADOW LIFT ON' | 'BACKLIT · USE FRONT LIGHT' | 'LOW LIGHT · USE FRONT LIGHT';
 }
 
 const TARGET_LUMA_AUTO = 116;

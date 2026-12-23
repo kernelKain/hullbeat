@@ -1,6 +1,6 @@
 import {
   AudioLines, ChevronRight, CircleHelp, Clock3, FileChartColumn, HeartPulse, Pause, Play, RotateCcw, ScanEye,
-  SlidersHorizontal, Sun, Video, Volume2, VolumeX, Waves, X,
+  SlidersHorizontal, Video, Volume2, VolumeX, Waves, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { DEAD_SILENT_CHARGE_MS, DEAD_SILENT_WINDOW_MS } from '../engine/biometricGameplay';
@@ -10,6 +10,7 @@ import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormali
 import type { DiveSessionLog, SensorErrorEvent } from '../shared/contracts';
 import { diveCallouts, VOICE_LINES, type VoiceId } from './audioAssets';
 import { previewCssFilter, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
+import { CameraSignalReadout } from './CameraSignalReadout';
 import { describeSensorError } from './consentHelpers';
 import { DiveRecorder } from './diveRecorder';
 import { FixtureDive, type Profile } from './fixtureDive';
@@ -140,9 +141,7 @@ export interface SonarConsoleProps {
   liveStream?: MediaStream | null;
   cameraPreset?: CameraPreset;
   lightStats?: CameraLightStats | null;
-  ringLight?: boolean;
   onCameraPresetChange?: (preset: CameraPreset) => void;
-  onRingLightChange?: (on: boolean) => void;
   initialSensor?: SensorNormalizer;
   initialSample?: NormalizedSample | null;
   onAbort?: () => void;
@@ -156,7 +155,7 @@ export function SonarConsole({ mode = 'fixture', initialSector = 2, ...props }: 
 }
 
 function ConsoleSession({
-  mode, initialSector, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, ringLight, onCameraPresetChange, onRingLightChange, initialSensor, initialSample, onAbort, onComplete, onTerminal,
+  mode, initialSector, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, onCameraPresetChange, initialSensor, initialSample, onAbort, onComplete, onTerminal,
 }: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
   const live = mode === 'live';
   const canPreview = !live || !!liveVideoRef || !!liveStream;
@@ -174,14 +173,6 @@ function ConsoleSession({
   const [sfxMuted, setSfxMuted] = useState(false);
   const [voiceMuted, setVoiceMuted] = useState(false);
   const [radioCue, setRadioCue] = useState<VoiceId | null>(null);
-  const [localRing, setLocalRing] = useState(false);
-  const bright = ringLight ?? localRing;
-  const toggleRingLight = () => {
-    audio.current?.playKeyClick('switch');
-    const next = !bright;
-    setLocalRing(next);
-    onRingLightChange?.(next);
-  };
   const [profile, setProfile] = useState<Profile>('steady');
   const [reduced, setReduced] = useState(false);
   const [systemReduced, setSystemReduced] = useState(false);
@@ -780,7 +771,7 @@ function ConsoleSession({
     : paused ? ['DIVE PAUSED', 'Navigation and sensors are on hold.'] : null);
 
   return (
-    <main className={`console-shell${bright ? ' console-bright' : ''}`}>
+    <main className="console-shell">
       <span className="hb-bezel-mark" aria-hidden="true">HB–02 &nbsp;/&nbsp; DEEP FIELD INSTRUMENTS</span>
       <span className="hb-bezel-slits" aria-hidden="true" />
       <i className="hb-screw hb-screw-nw" aria-hidden="true" /><i className="hb-screw hb-screw-ne" aria-hidden="true" />
@@ -810,8 +801,6 @@ function ConsoleSession({
               onClick={() => changePause(!simulation.current.paused)}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
             <button type="button" className="hb-icon" aria-label={muted ? 'Unmute' : 'Mute'}
               title={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={toggleAudio}>{muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
-            <button type="button" className="hb-icon" aria-label="Ring light fill" aria-pressed={bright} title="Studio ring-light face fill"
-              onClick={toggleRingLight}><Sun size={17} /></button>
             {canPreview && <button type="button" className="hb-icon" ref={previewButton} aria-label="Camera PIP"
               aria-pressed={preview} title="Camera PIP [P]" onClick={togglePreview}><Video size={17} /></button>}
             <button type="button" className="hb-icon" ref={manualButton} aria-label="Field manual" aria-haspopup="dialog"
@@ -916,6 +905,7 @@ function ConsoleSession({
             </div>}
           </div>
           <div className="hb-guide-dock">
+            {!outcome && <CameraSignalReadout pushFps={lightStats?.pushFps} pulseConf={lost ? null : view.frame.pulseConf} />}
             {guideVisible && !status && <div className="hb-guide-bar">
               <div className="hb-guide-copy" aria-live="polite">
                 <strong>{guide.allComplete ? 'MISSION COMPLETE' : `[${guide.badge}] ${guide.title}`}</strong>

@@ -178,7 +178,7 @@
 .equalization-instruments .equalization-hint { margin-top: 7px; color: #ffe0a3; font-size: 13px; }
 .equalization-actions { margin-top: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .equalization-actions button { min-width: 0; }
-.hb-hidden-capture { position: fixed; width: 1px; height: 1px; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
+.hb-hidden-capture { position: fixed; width: 1px; height: 1px; inset: 0 auto auto 0; opacity: 0.01; pointer-events: none; }
 
 @media (max-width: 850px) {
   .equalization-content { grid-template-columns: minmax(0, 1fr); }

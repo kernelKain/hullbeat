@@ -59,7 +59,6 @@ export function HullbeatApp() {
   const [lowLight, setLowLight] = useState(false);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('auto');
   const [lightStats, setLightStats] = useState<CameraLightStats | null>(null);
-  const [ringLight, setRingLight] = useState(false);
   const [liveStream, setLiveStream] = useState<MediaStream | null>(null);
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [relockBaseline, setRelockBaseline] = useState<FastRediveBaseline | null>(null);
@@ -372,14 +371,12 @@ export function HullbeatApp() {
   return <>
     {capturing && <video ref={captureVideoRef} className="hb-hidden-capture" muted playsInline aria-hidden="true" />}
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
-      cameraPreset={cameraPreset} lightStats={lightStats} ringLight={ringLight}
-      onCameraPresetChange={changeCameraPreset} onRingLightChange={setRingLight}
+      cameraPreset={cameraPreset} lightStats={lightStats} onCameraPresetChange={changeCameraPreset}
       notice={equalizationNotice} onEnter={enterDive} onAbort={() => { void stopLive(); }} />}
     {screen === 'RELOCKING' && relockBaseline && <FastRediveScreen baseline={relockBaseline}
       notice={equalizationNotice} onCancel={() => { void stopLive(); }} />}
     {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} liveStream={liveStream}
-      cameraPreset={cameraPreset} lightStats={lightStats} ringLight={ringLight}
-      onCameraPresetChange={changeCameraPreset} onRingLightChange={setRingLight}
+      cameraPreset={cameraPreset} lightStats={lightStats} onCameraPresetChange={changeCameraPreset}
       initialSensor={handoff.sensor} initialSample={handoff.sample} onAbort={() => { void stopLive(); }}
       onTerminal={releaseCompletedDive} onComplete={(log) => { void completeDive(log, false); }} />}
     {screen === 'OFFLINE_FIXTURE' &&

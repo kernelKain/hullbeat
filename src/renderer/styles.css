@@ -37,6 +37,22 @@ body,
   flex-direction: column;
 }
 
+.hb-camera-signal {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin: 0;
+  padding: 4px 7px;
+  border: 1px solid var(--crt-hairline);
+  border-radius: 3px;
+  background: var(--crt-cavity);
+  color: var(--phosphor-secondary);
+  font: 700 10px/1.3 var(--font-mono);
+}
+
+.hb-camera-signal > div { display: flex; gap: 5px; }
+.hb-camera-signal dd { margin: 0; color: var(--phosphor-calm); }
+
 .hullbeat-cavity {
   flex: 1;
   background: var(--crt-cavity);
