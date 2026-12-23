@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SensorErrorCode } from '../shared/contracts';
-import { createApprovedConsent, describeSensorError } from './consentHelpers';
+import { classifyCameraError, createApprovedConsent, describeSensorError } from './consentHelpers';
 
 const cases: [SensorErrorCode, RegExp][] = [
   ['MISSING_API_KEY', /SMARTSPECTRA_API_KEY/],
@@ -18,6 +18,23 @@ const cases: [SensorErrorCode, RegExp][] = [
 ];
 
 describe('consentHelpers', () => {
+  it.each([
+    new DOMException('Unable to access video device', 'NotReadableError'),
+    new Error('Device or resource busy'),
+    'The camera is already in use',
+  ])('classifies %s as a busy camera', (error) => {
+    expect(classifyCameraError(error)).toBe('CAMERA_BUSY');
+  });
+
+  it.each([
+    new DOMException('', 'NotFoundError'),
+    new DOMException('Camera seems busy but permission was denied', 'NotAllowedError'),
+    new Error('Permission denied'),
+    undefined,
+  ])('classifies %s as an unavailable camera', (error) => {
+    expect(classifyCameraError(error)).toBe('CAMERA_UNAVAILABLE');
+  });
+
   it.each(cases)('provides actionable and safe guidance for %s', (code, action) => {
     const guidance = describeSensorError(code, 'untrusted detail');
     expect(guidance.title.trim()).not.toBe('');

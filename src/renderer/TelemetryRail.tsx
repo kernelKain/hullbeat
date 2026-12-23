@@ -23,6 +23,7 @@ const KEYS = [
 const PREDATOR_LABEL = {
   PATROL: 'PATROL', INVESTIGATE_ECHO: 'INVESTIGATING', HUNT: 'HUNTING', RETREAT: 'RETREATING',
 } as const;
+const DEGRADED_NOTE = 'BALLAST DEGRADED — PULSE + ACOUSTIC MODE';
 
 function dialPoint(index: number, radius: number) {
   const radians = (154 + index * 232) * Math.PI / 180;
@@ -94,9 +95,9 @@ export function TelemetryRail({
           <b className={optical < 90 ? 'hb-warning' : ''} title={dive.opticalHint || 'Synthetic optical reading'}>
             {lost ? 'OFFLINE' : `${optical}%`}</b></div>
         {(lost || dive.respiratoryLockPaused || degraded || dive.opticalHint) && (
-          <div className="hb-sensor-note" title={dive.opticalHint}>
+          <div className="hb-sensor-note" title={degraded ? DEGRADED_NOTE : dive.opticalHint}>
             {lost ? 'SIGNAL LOST' : dive.respiratoryLockPaused ? 'RESPIRATORY LOCK PAUSED'
-              : degraded ? 'PULSE + ACOUSTIC MODE' : dive.opticalHint}
+              : degraded ? DEGRADED_NOTE : dive.opticalHint}
           </div>
         )}
       </section>

@@ -24,7 +24,8 @@ export class LiveDive implements DiveSession {
   private lastArrivalNowMs: number | null = null;
   private lastShutterMs = -Infinity;
   private cooldownUntilMs = 0;
-  private readonly sensor = new SensorNormalizer();
+  private readonly sensor: SensorNormalizer;
+  private readonly equalized: boolean;
   private readonly shutter = new ShutterDetector();
   private normalized: NormalizedSample | null = null;
   private frame = EMPTY_FRAME;
@@ -33,12 +34,19 @@ export class LiveDive implements DiveSession {
   private pendingSpace = false;
   private view: ConsoleFrame;
 
-  constructor(sector: 1 | 2 = 1) {
-    const initial = createDive();
+  constructor(sector: 1 | 2 = 1, initialSensor = new SensorNormalizer(), initialSample: NormalizedSample | null = null) {
+    this.sensor = initialSensor;
+    this.equalized = initialSample !== null;
+    if (initialSample) {
+      this.normalized = this.diveSample(initialSample);
+      this.nowMs = this.lastArrivalNowMs = initialSample.monoMs;
+      this.frame = { ...EMPTY_FRAME, monoMs: this.nowMs, sensorMode: this.normalized.sensorMode };
+    }
+    const initial = createDive(this.nowMs);
     const dive = sector === 2
       ? { ...initial, sector, player: { x: 1230, y: 90 }, predator: spawnPredator(2) }
       : initial;
-    this.view = { dive, frame: this.frame, deltaBpm: null, cooldownMs: 0, timeMs: 0 };
+    this.view = { dive, frame: this.frame, deltaBpm: initialSample?.deltaBpm ?? null, cooldownMs: 0, timeMs: this.nowMs };
   }
 
   get paused() { return this.held; }
@@ -53,8 +61,8 @@ export class LiveDive implements DiveSession {
     if (!normalized) return;
     this.nowMs = this.lastArrivalNowMs === null ? frame.monoMs : Math.max(this.nowMs, frame.monoMs);
     this.lastArrivalNowMs = this.nowMs;
-    this.normalized = normalized;
-    this.frame = { ...frame, sensorMode: normalized.sensorMode };
+    this.normalized = this.diveSample(normalized);
+    this.frame = { ...frame, sensorMode: this.normalized.sensorMode };
     const shutter = this.readShutter(frame.monoMs, frame.earScore, frame.isBlinking, false);
     if (!this.paused && !this.view.dive.outcome) {
       this.pendingWhisperStarted ||= normalized.whisperStarted;
@@ -69,6 +77,12 @@ export class LiveDive implements DiveSession {
   }
 
   whisper(): void {}
+
+  private diveSample(sample: NormalizedSample): NormalizedSample {
+    return this.equalized && sample.sensorMode === 'WARMING_UP'
+      ? { ...sample, sensorMode: 'PULSE_ACOUSTIC_DEGRADED', breathPenaltyEnabled: false }
+      : sample;
+  }
 
   tick(dtMs: number, move: Point): ConsoleFrame {
     if (this.paused || this.view.dive.outcome || !Number.isFinite(dtMs) || dtMs < 0

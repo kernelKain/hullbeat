@@ -4,6 +4,9 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import type { Point } from '../engine/predatorAi';
+import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
+import type { SensorErrorEvent } from '../shared/contracts';
+import { describeSensorError } from './consentHelpers';
 import { FixtureDive, type Profile } from './fixtureDive';
 import { LiveDive, type DiveSession } from './liveDive';
 import { Oscilloscope } from './Oscilloscope';
@@ -68,20 +71,24 @@ export interface SonarConsoleProps {
   mode?: 'fixture' | 'live';
   initialSector?: 1 | 2;
   liveVideoRef?: RefObject<HTMLVideoElement | null>;
+  liveStream?: MediaStream | null;
+  initialSensor?: SensorNormalizer;
+  initialSample?: NormalizedSample | null;
   onAbort?: () => void;
 }
 
-export function SonarConsole({ mode = 'fixture', initialSector = 2, liveVideoRef, onAbort }: SonarConsoleProps) {
+export function SonarConsole({ mode = 'fixture', initialSector = 2, ...props }: SonarConsoleProps) {
   return <ConsoleSession key={`${mode}:${initialSector}`} mode={mode} initialSector={initialSector}
-    liveVideoRef={liveVideoRef} onAbort={onAbort} />;
+    {...props} />;
 }
 
 function ConsoleSession({
-  mode, initialSector, liveVideoRef, onAbort,
+  mode, initialSector, liveVideoRef, liveStream, initialSensor, initialSample, onAbort,
 }: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
   const live = mode === 'live';
-  const canPreview = !live || !!liveVideoRef;
-  const [initial] = useState<DiveSession>(() => live ? new LiveDive(initialSector) : new FixtureDive(initialSector));
+  const canPreview = !live || !!liveVideoRef || !!liveStream;
+  const [initial] = useState<DiveSession>(() => live
+    ? new LiveDive(initialSector, initialSensor, initialSample) : new FixtureDive(initialSector));
   const [view, setView] = useState(() => initial.tick(0, { x: 0, y: 0 }));
   const [paused, setPaused] = useState(false);
   const [settings, setSettings] = useState(false);
@@ -91,9 +98,11 @@ function ConsoleSession({
   const [profile, setProfile] = useState<Profile>('steady');
   const [reduced, setReduced] = useState(false);
   const [systemReduced, setSystemReduced] = useState(false);
-  const [sensorError, setSensorError] = useState<string | null>(null);
+  const [sensorError, setSensorError] = useState<SensorErrorEvent | null>(null);
   const [fps, setFps] = useState(0);
   const simulation = useRef(initial);
+  const sensorFailed = useRef(false);
+  const recoverableNotice = useRef(false);
   const latest = useRef(view);
   const settingsOpen = useRef(false);
   const fpsRef = useRef(0);
@@ -108,6 +117,8 @@ function ConsoleSession({
   const settingsWrap = useRef<HTMLDivElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const profileSelect = useRef<HTMLSelectElement>(null);
+  const ownVideoRef = useRef<HTMLVideoElement>(null);
+  const pipVideoRef = liveVideoRef ?? ownVideoRef;
 
   const clearSteering = useCallback(() => {
     keys.current.clear();
@@ -124,7 +135,7 @@ function ConsoleSession({
   }, [clearSteering]);
 
   const changePause = useCallback((next: boolean) => {
-    if (latest.current.dive.outcome) return;
+    if (latest.current.dive.outcome || (sensorFailed.current && !next)) return;
     simulation.current.paused = next;
     if (next) audio.current?.update({ nowMs: 0, pulseBpm: null, deltaBpm: null, active: false });
     clearSteering();
@@ -155,6 +166,8 @@ function ConsoleSession({
     latest.current = next.tick(0, { x: 0, y: 0 });
     setView(latest.current);
     setProfile('steady');
+    sensorFailed.current = false;
+    recoverableNotice.current = false;
     setSensorError(null);
     changePause(false);
     changeSettings(false, settingsOpen.current);
@@ -165,15 +178,35 @@ function ConsoleSession({
   }, [settings, live]);
 
   useEffect(() => {
+    const video = pipVideoRef.current;
+    if (!live || !preview || !video || !liveStream) return;
+    video.srcObject = liveStream;
+    return () => { if (video.srcObject === liveStream) video.srcObject = null; };
+  }, [live, preview, pipVideoRef, liveStream]);
+
+  useEffect(() => {
     if (!live) return;
     const ipc = window.hullbeat;
     if (!ipc) return;
     const offFrame = ipc.onBiometricFrame((frame) => {
+      if (sensorFailed.current) return;
       if (simulation.current instanceof LiveDive) simulation.current.pushFrame(frame);
+      if (recoverableNotice.current) {
+        recoverableNotice.current = false;
+        setSensorError(null);
+      }
     });
-    const offError = ipc.onSensorError((error) => setSensorError(error.message || error.code));
+    const offError = ipc.onSensorError((error) => {
+      if (sensorFailed.current) return;
+      setSensorError(error);
+      recoverableNotice.current = error.recoverable;
+      if (!error.recoverable) {
+        sensorFailed.current = true;
+        changePause(true);
+      }
+    });
     return () => { offFrame(); offError(); };
-  }, [live]);
+  }, [changePause, live]);
 
   useEffect(() => {
     const media = matchMedia('(prefers-reduced-motion: reduce)');
@@ -332,8 +365,9 @@ function ConsoleSession({
   const { dive } = view;
   const title = SECTORS[dive.sector - 1];
   const lost = dive.status === 'SENSOR_STALE';
+  const fatalError = sensorError && !sensorError.recoverable ? describeSensorError(sensorError.code) : null;
   const outcome = dive.outcome ? OUTCOMES[dive.outcome] : null;
-  const status = outcome ?? (lost ? ['SIGNAL LOST', live ? 'Dive held while awaiting fresh telemetry.'
+  const status = fatalError ? [fatalError.title, fatalError.action] : outcome ?? (lost ? ['SIGNAL LOST', live ? 'Dive held while awaiting fresh telemetry.'
     : 'Dive held. Restore a signal profile in Settings.']
     : paused ? ['DIVE PAUSED', 'Navigation and sensors are on hold.'] : null);
 
@@ -362,7 +396,7 @@ function ConsoleSession({
           </div>
           <div className="hb-toolbar">
             <button type="button" className="hb-icon" aria-label={paused ? 'Resume dive' : 'Pause dive'}
-              title={paused ? 'Resume dive [Esc]' : 'Pause dive [Esc]'} disabled={!!outcome}
+              title={paused ? 'Resume dive [Esc]' : 'Pause dive [Esc]'} disabled={!!outcome || !!fatalError}
               onClick={() => changePause(!simulation.current.paused)}>{paused ? <Play size={17} /> : <Pause size={17} />}</button>
             <button type="button" className="hb-icon" aria-label={muted ? 'Unmute' : 'Mute'}
               title={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={toggleAudio}>{muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
@@ -412,17 +446,18 @@ function ConsoleSession({
           <div className="hb-scale" aria-hidden="true"><i />100 m</div>
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
-          {preview && (live ? liveVideoRef && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
+          {preview && (live ? canPreview && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
             <span><i /> LIVE PIP</span>
-            <video ref={liveVideoRef} className="hb-pip-video" muted playsInline autoPlay />
+            <video ref={pipVideoRef} className="hb-pip-video" muted playsInline autoPlay />
           </div> : <SyntheticPreview />)}
-          {sensorError && <p className="hb-sensor-banner" role="status">{sensorError}</p>}
+          {sensorError?.recoverable && <p className="hb-sensor-banner" role="status">{sensorError.message || sensorError.code}</p>}
           {status && <div className="hb-overlay">
-            <div className="hb-overlay-content">
-              <span>{outcome ? 'DIVE REPORT' : lost ? 'SENSOR INTERRUPT' : 'COMMAND HOLD'}</span>
+            <div className="hb-overlay-content" role={fatalError ? 'alert' : undefined}>
+              <span>{fatalError || lost ? 'SENSOR INTERRUPT' : outcome ? 'DIVE REPORT' : 'COMMAND HOLD'}</span>
               <h3>{status[0]}</h3>
               <p>{status[1]}</p>
-              {outcome ? live && onAbort
+              {fatalError ? onAbort && <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
+                : outcome ? live && onAbort
                 ? <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
                 : <button type="button" onClick={() => restart(1)}><RotateCcw size={16} /> Dive again</button>
                 : lost ? <button type="button" onClick={() => changeSettings(true)}><SlidersHorizontal size={16} /> Settings</button>
@@ -431,7 +466,7 @@ function ConsoleSession({
           </div>}
         </section>
 
-        <TelemetryRail view={view} preview={preview} controlsDisabled={paused || lost || !!outcome}
+        <TelemetryRail view={view} preview={preview} controlsDisabled={paused || lost || !!outcome || !!fatalError}
           onPing={ping} onWhisper={whisper} onPreview={togglePreview}
           onHold={(id, key) => touches.current.set(id, key)} onRelease={(id) => touches.current.delete(id)}
           onTap={(key) => { tap.current = { key, until: performance.now() + 130 }; }} />

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SensorNormalizer } from '../engine/sensorNormalizer';
 import type { BiometricFrame } from '../shared/contracts';
 import { LiveDive } from './liveDive';
 
@@ -16,6 +17,32 @@ function frame(t: number, overrides: Partial<BiometricFrame> = {}): BiometricFra
 }
 
 describe('LiveDive', () => {
+  it('uses the warmed clock and pulse delta immediately without replaying the last equalization whisper', () => {
+    const sensor = new SensorNormalizer();
+    sensor.update(frame(0));
+    sensor.update(frame(12_000));
+    const initialSample = sensor.update(frame(30_000, { isTalking: true, pulseBpm: 80 }));
+    const dive = new LiveDive(1, sensor, initialSample);
+    expect(dive.tick(0, idle)).toMatchObject({
+      deltaBpm: 10, dive: { nowMs: EPOCH + 30_000, echo: null }, frame: { sensorMode: 'FULL_TELEMETRY' },
+    });
+    dive.pushFrame(frame(30_040, { isTalking: true, pulseBpm: 81 }));
+    expect(dive.tick(16, idle)).toMatchObject({ deltaBpm: 11, dive: { echo: null } });
+  });
+
+  it('presents early and grace-period handoffs as degraded while normalizer warmup continues', () => {
+    const sensor = new SensorNormalizer();
+    sensor.update(frame(0));
+    const sample = sensor.update(frame(12_000));
+    const dive = new LiveDive(1, sensor, sample);
+    dive.pushFrame(frame(12_040, { pulseBpm: 75 }));
+    expect(dive.tick(0, idle)).toMatchObject({
+      deltaBpm: 5, frame: { sensorMode: 'PULSE_ACOUSTIC_DEGRADED' }, dive: { breathStd: null },
+    });
+    dive.pushFrame(frame(30_000));
+    expect(dive.tick(0, idle).frame.sensorMode).toBe('FULL_TELEMETRY');
+  });
+
   it('aligns to the first producer timestamp and locks resting pulse at 12 seconds', () => {
     const dive = new LiveDive();
     dive.pushFrame(frame(0));

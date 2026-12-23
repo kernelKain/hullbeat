@@ -1,0 +1,161 @@
+.equalization-screen { grid-template-rows: auto 1fr; }
+.equalization-content {
+  align-self: center;
+  justify-self: center;
+  width: min(100%, 1480px);
+  display: grid;
+  grid-template-columns: minmax(0, 1.24fr) minmax(0, 0.9fr);
+  gap: clamp(14px, 2.4vw, 40px);
+  padding: clamp(14px, 3vh, 38px) clamp(12px, 3vw, 48px);
+  align-items: start;
+}
+.equalization-optics, .equalization-instruments {
+  min-width: 0;
+  background: #0b1a14;
+  border: 1px solid #365e4c;
+}
+.equalization-optics-meta, .equalization-meter-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 2px 12px;
+  padding: 8px 11px;
+  color: #c3e7d4;
+  font: 700 11px/1.4 var(--font-mono);
+  letter-spacing: 0.09em;
+}
+.equalization-optics-meta h2 { font-size: inherit; }
+.equalization-optics-meta h2 span, .equalization-source { color: #adcbbe; }
+.equalization-source { font-size: 10px; }
+.equalization-view {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  max-height: 58vh;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #143329, #06140e 76%);
+  border-block: 1px solid #365e4c;
+}
+.equalization-video, .equalization-guide { position: absolute; inset: 0; width: 100%; height: 100%; }
+.equalization-video { object-fit: contain; transform: scaleX(-1); }
+.equalization-video[data-low-light="true"] { filter: brightness(1.22) contrast(1.06); }
+.equalization-guide { pointer-events: none; fill: none; stroke-linecap: round; }
+.equalization-wireframe { stroke: #2b5547; stroke-width: 1; }
+.equalization-silhouette { stroke: #8ce8ba; stroke-width: 2.15; fill: #112b20ac; }
+.equalization-framing { stroke: #bcffd8; stroke-width: 2.8; stroke-dasharray: 9 6; filter: drop-shadow(0 0 2px #062517); }
+.equalization-guide-label, .equalization-optical-chip {
+  position: absolute;
+  max-width: calc(100% - 18px);
+  padding: 5px 8px;
+  background: #07150ff2;
+  border: 1px solid #437862;
+  color: #cdf0dc;
+  text-align: center;
+  font: 700 clamp(8px, 1.25vw, 11px)/1.3 var(--font-mono);
+  letter-spacing: 0.08em;
+}
+.equalization-guide-label { top: 9px; left: 9px; }
+.equalization-optical-chip { bottom: 9px; right: 9px; color: #ffdc9c; overflow-wrap: anywhere; }
+.equalization-optical-chip[data-ok="true"] { color: #b8ffd8; }
+.equalization-optics .equalization-caption { padding: 8px 11px; }
+.equalization-profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  border-top: 1px solid #365e4c;
+  font: 700 11px/1.4 var(--font-mono);
+}
+.equalization-profile select {
+  min-height: 32px;
+  max-width: 100%;
+  background: #142c22;
+  color: #e3f5e9;
+  border: 1px solid #47745f;
+  padding: 3px 7px;
+  font: inherit;
+}
+.equalization-profile select:focus-visible { outline: 2px solid #fff2b2; outline-offset: 2px; }
+
+.equalization-instruments { padding: clamp(11px, 2vh, 25px) clamp(10px, 1.65vw, 24px); }
+.equalization-instruments h2 { margin: 5px 0 8px; color: #f3e7d0; font-size: clamp(20px, 2.25vw, 34px); line-height: 1.1; }
+.equalization-meter-heading { padding: 5px 0; min-width: 0; }
+.equalization-meter {
+  width: 100%;
+  height: 13px;
+  appearance: none;
+  display: block;
+  border: 0;
+  color: #93efbf;
+  background: #203b30;
+}
+.equalization-meter::-webkit-progress-bar { background: repeating-linear-gradient(90deg, #203b30 0 calc(100% / 30 - 2px), #0b1a14 0 calc(100% / 30)); }
+.equalization-meter::-webkit-progress-value { background: #91f6bf; }
+.equalization-meter { mask-image: repeating-linear-gradient(90deg, #000 0 calc(100% / 30 - 2px), transparent 0 calc(100% / 30)); }
+.equalization-milestones, .equalization-checks { margin: 9px 0 0; padding: 0; list-style: none; display: grid; gap: 5px; }
+.equalization-milestones { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.equalization-milestones li {
+  padding: 4px;
+  border: 1px solid #375749;
+  color: #acc6b9;
+  font: 700 10px/1.3 var(--font-mono);
+  text-align: center;
+}
+.equalization-milestones [aria-current="step"] { border-color: #b59256; background: #302719; color: #ffe0a3; }
+.equalization-milestones [data-complete="true"] { color: #b0f8d1; border-color: #557e69; }
+.equalization-checks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.equalization-checks li {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1px 6px;
+  padding: 5px 7px;
+  border: 1px solid #335547;
+  color: #ffe2b6;
+  font-size: 12px;
+}
+.equalization-checks [data-ok="true"] { color: #b2f8d1; }
+.equalization-checks svg:nth-of-type(2) { margin-left: auto; }
+.equalization-check-state { font-size: 10px; }
+.equalization-readouts {
+  margin: 10px 0 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border: 1px solid #365e4c;
+  font-family: var(--font-mono);
+}
+.equalization-readouts > div { padding: 6px 8px; min-width: 0; }
+.equalization-readouts > div + div { border-left: 1px solid #365e4c; color: #a3eafa; }
+.equalization-readouts dt { display: flex; align-items: center; gap: 6px; color: #b7dfc9; font-size: 11px; }
+.equalization-readouts dd { margin: 0; font-size: 11px; }
+.equalization-readouts dd strong { color: #f0f2df; font-size: clamp(22px, 3.2vh, 34px); line-height: 1.25; }
+.equalization-readouts dd span { display: block; }
+.equalization-readouts .equalization-rest {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 1px 4px;
+  width: fit-content;
+  background: #173528;
+  color: #c6f7da;
+}
+.equalization-instruments .equalization-hint { margin-top: 7px; color: #ffe0a3; font-size: 13px; }
+.equalization-actions { margin-top: 10px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.equalization-actions button { min-width: 0; }
+.hb-hidden-capture { position: fixed; width: 1px; height: 1px; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
+
+@media (max-width: 850px) {
+  .equalization-content { grid-template-columns: minmax(0, 1fr); }
+  .equalization-view { max-height: 49vh; }
+}
+@media (max-width: 500px) {
+  .equalization-actions { grid-template-columns: 1fr; }
+  .equalization-check-state { flex-basis: 100%; padding-left: 21px; }
+}

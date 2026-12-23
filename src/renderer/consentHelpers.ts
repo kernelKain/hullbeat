@@ -75,3 +75,13 @@ export function createApprovedConsent(enableTelemetry = false, nowIso?: string):
     consentedAtIso: Number.isFinite(provided) ? new Date(provided).toISOString() : new Date().toISOString(),
   };
 }
+
+export function classifyCameraError(error: unknown): 'CAMERA_BUSY' | 'CAMERA_UNAVAILABLE' {
+  const name = error && typeof error === 'object' && 'name' in error ? error.name : '';
+  if (name === 'NotReadableError') return 'CAMERA_BUSY';
+  if (name === 'NotFoundError' || name === 'NotAllowedError') return 'CAMERA_UNAVAILABLE';
+  const message = typeof error === 'string' ? error
+    : error && typeof error === 'object' && 'message' in error ? error.message : '';
+  return typeof message === 'string' && !/\b(?:permissions?|denied)\b/i.test(message) && /\b(?:busy|in use)\b/i.test(message)
+    ? 'CAMERA_BUSY' : 'CAMERA_UNAVAILABLE';
+}

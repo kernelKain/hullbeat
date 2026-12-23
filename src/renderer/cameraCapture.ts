@@ -3,12 +3,14 @@ export interface CameraPumpOptions {
   width?: number;
   height?: number;
   targetFps?: number;
+  signal?: AbortSignal;
   onFrameBuffer: (rgba: ArrayBuffer, width: number, height: number, tsUs: number) => Promise<void>;
   onLowLightChange: (lowLight: boolean) => void;
   onError: (msg: string) => void;
 }
 
 export interface CameraPumpHandle {
+  stream: MediaStream;
   stop: () => void;
 }
 
@@ -47,6 +49,8 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
   const width = options.width ?? 640;
   const height = options.height ?? 480;
   const minIntervalMs = Math.floor(1000 / (options.targetFps ?? 30));
+  const { signal, videoEl } = options;
+  signal?.throwIfAborted();
 
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
@@ -57,19 +61,34 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
     audio: false,
   });
 
-  const { videoEl } = options;
-  videoEl.srcObject = stream;
-  videoEl.muted = true;
-  videoEl.playsInline = true;
-  await videoEl.play();
-
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) {
+  let released = false;
+  const release = () => {
+    if (released) return;
+    released = true;
     for (const track of stream.getTracks()) track.stop();
-    throw new Error('Failed to create 2D capture canvas context.');
+    if (videoEl.srcObject === stream) videoEl.srcObject = null;
+  };
+  let canvas: HTMLCanvasElement;
+  let ctx: CanvasRenderingContext2D;
+  try {
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', release, { once: true });
+    videoEl.srcObject = stream;
+    videoEl.muted = true;
+    videoEl.playsInline = true;
+    await videoEl.play();
+    signal?.throwIfAborted();
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (!context) throw new Error('Failed to create 2D capture canvas context.');
+    ctx = context;
+  } catch (error) {
+    release();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', release);
   }
 
   let stopped = false;
@@ -135,14 +154,12 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
   rafId = requestAnimationFrame(tick);
 
   return {
+    stream,
     stop: () => {
       if (stopped) return;
       stopped = true;
       if (rafId) cancelAnimationFrame(rafId);
-      for (const track of stream.getTracks()) {
-        track.stop();
-      }
-      videoEl.srcObject = null;
+      release();
     },
   };
 }
