@@ -1,7 +1,7 @@
-import { spawnPredator, type Point } from '../engine/predatorAi';
+import type { Point } from '../engine/predatorAi';
 import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
 import { ShutterDetector } from '../engine/shutterDetector';
-import { createDive, stepDive } from '../engine/stealthEngine';
+import { createDive, spawnCanyonPredator, stepDive } from '../engine/stealthEngine';
 import { SENSOR_STALE_MS, type BiometricFrame } from '../shared/contracts';
 import type { ConsoleFrame } from './fixtureDive';
 
@@ -49,7 +49,7 @@ export class LiveDive implements DiveSession {
     }
     const initial = createDive(this.nowMs);
     const dive = sector === 2
-      ? { ...initial, sector, player: { x: 1230, y: 90 }, predator: spawnPredator(2) }
+      ? { ...initial, sector, player: { x: 1230, y: 90 }, predator: spawnCanyonPredator(2) }
       : initial;
     this.view = { dive, frame: this.frame, deltaBpm: initialSample?.deltaBpm ?? null, cooldownMs: 0, timeMs: this.nowMs };
   }

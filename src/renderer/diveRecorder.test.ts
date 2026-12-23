@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { spawnPredator } from '../engine/predatorAi';
 import { createDive } from '../engine/stealthEngine';
 import { DiveStore } from '../main/diveStore';
 import { MAX_EXPORT_JSON_BYTES } from '../shared/contracts';
@@ -32,7 +33,7 @@ describe('diveRecorder', () => {
 
   it('downsamples on elapsed dive time and keeps only rounded numeric summaries', () => {
     const recorder = new DiveRecorder('2026-12-23T01:00:00.000Z');
-    recorder.record(view(0, { player: { x: 1.002, y: -9.657 } }));
+    recorder.record(view(0, { player: { x: 1.002, y: -9.657 }, predator: spawnPredator(1) }));
     recorder.record(view(499, { sector: 3 }, 15.123));
     const later = view(500, { sector: 2, player: { x: 10, y: 60 } }, null);
     later.frame.breathTrace = [];

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { CANYON_FORKS } from '../engine/canyonNetwork';
 import { SensorNormalizer } from '../engine/sensorNormalizer';
 import { ShutterDetector } from '../engine/shutterDetector';
 import { createDive, stepDive, type DiveState } from '../engine/stealthEngine';
@@ -105,15 +106,18 @@ it('increases radius and oxygen burn at +18 BPM', () => {
 
 it('lures the sector two predator to the origin of a one-second whisper', () => {
   const f = fixture();
-  const player = { x: 1500, y: 0 };
-  f.dive = { ...f.dive, sector: 2, player, predator: { ...f.dive.predator, x: 1500, y: 85 } };
+  const x = 1500;
+  const north = CANYON_FORKS[1]!.northCenterY(x);
+  const player = { x, y: north - 45 };
+  const predatorY = player.y + 85;
+  f.dive = { ...f.dive, sector: 2, player, predator: { ...f.dive.predator, x, y: predatorY } };
   const { dive } = f.run(50, 1_000, { talking: true, trace: [0, 1, -1, 0] });
   expect(dive).toMatchObject({
     cabinNoise: true, respiratoryLockPaused: true, breathStd: null, echo: player,
     predator: { state: 'INVESTIGATE_ECHO', target: player },
   });
   expect(dive.ringR).toBeGreaterThan(150);
-  expect(dive.predator.y).toBeLessThan(85);
+  expect(dive.predator.y).toBeLessThan(predatorY);
   expect(f.whispers).toBe(1);
 });
 

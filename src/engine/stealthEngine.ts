@@ -9,8 +9,14 @@ import {
   type ListeningGate,
   type ResonanceCache,
 } from './biometricGameplay';
-import { centerY, spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
+import {
+  activeRoadAt, canyonBoundsAt, CANYON_END_X as BEACON_X, isInsideCanyon, resolveIslandCollision, roadFeatureY,
+  sectorAt, type CanyonRoad,
+} from './canyonNetwork';
+import { spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
+
+export { halfWidth, sectorAt } from './canyonNetwork';
 
 export interface DiveInput {
   nowMs: number;
@@ -58,6 +64,7 @@ export interface DiveState {
   boosting: boolean;
   inCurrent: boolean;
   sector: Sector;
+  activeRoad: CanyonRoad | null;
   predator: Predator;
   oxygen: number;
   hull: number;
@@ -111,7 +118,6 @@ export interface DiveState {
   error: SensorErrorEvent | null;
 }
 
-const BEACON_X = 3000;
 export const MOVE_PER_SECOND = 68;
 export const BOOST_SPEED_MULTIPLIER = 1.62;
 export const TORPEDO_SPEED = 260;
@@ -138,16 +144,6 @@ const ECHO_MS = 5000;
 const PING_MS = 4000;
 const MAX_TRACE_AMPLITUDE = 1e6;
 const MAX_HULL = 3;
-const HALF_WIDTHS = { 1: 150, 2: 125, 3: 85 } as const;
-
-export function sectorAt(x: number): Sector {
-  return x >= 2000 ? 3 : x >= 1000 ? 2 : 1;
-}
-
-export function halfWidth(sector: Sector): number {
-  return HALF_WIDTHS[sector];
-}
-
 export function createWorldFeatures(): {
   mines: SeaMine[];
   oxygenVents: OxygenVent[];
@@ -159,35 +155,35 @@ export function createWorldFeatures(): {
   return {
     mines: ([
       [520, 64, 18], [780, -67, 18],
-      [1280, 62, 18], [1560, -65, 18], [1820, -68, 18],
-      [2180, 58, 14], [2420, -62, 14], [2660, 58, 14], [2840, -62, 14],
-    ] as const).map(([x, offset, radius]) => ({ id: `mine-${x}`, x, y: centerY(x) + offset, radius, triggered: false })),
+      [1280, 62, 18], [1560, -86, 18], [1820, -68, 18],
+      [2180, 58, 14], [2420, -86, 14], [2660, 58, 14], [2840, -62, 14],
+    ] as const).map(([x, offset, radius]) => ({ id: `mine-${x}`, x, y: roadFeatureY(x, offset, radius), radius, triggered: false })),
     oxygenVents: ([
-      [640, 57], [1420, -55], [2080, -48], [2580, 49],
-    ] as const).map(([x, offset]) => ({ id: `vent-${x}`, x, y: centerY(x) + offset, radius: 18, collected: false })),
+      [640, -57], [1420, -55], [2080, -48], [2530, -49],
+    ] as const).map(([x, offset]) => ({ id: `vent-${x}`, x, y: roadFeatureY(x, offset, 18), radius: 18, collected: false })),
     thermalPlumes: ([
-      [460, 30], [1340, -18], [1740, 28], [2360, -18],
-    ] as const).map(([x, offset]) => ({ id: `plume-${x}`, x, y: centerY(x) + offset, radius: 58 })),
+      [460, 30], [1340, 90], [1740, 28], [2360, -18],
+    ] as const).map(([x, offset]) => ({ id: `plume-${x}`, x, y: roadFeatureY(x, offset, 58), radius: 58 })),
     salvagePods: ([
-      [700, 48], [1640, 52], [2480, 44],
-    ] as const).map(([x, offset]) => ({ id: `salvage-${x}`, x, y: centerY(x) + offset, radius: 18, collected: false })),
+      [700, 74], [1640, -72], [2480, 94],
+    ] as const).map(([x, offset]) => ({ id: `salvage-${x}`, x, y: roadFeatureY(x, offset, 18), radius: 18, collected: false })),
     rockPillars: ([
       [390, 54, 24, 'SPIRE'],
       [620, -64, 22, 'ARCH'],
       [910, 48, 26, 'SPIRE'],
       [1150, -64, 22, 'WRECK_HULL'],
-      [1410, 52, 24, 'WRECK_HULL'],
+      [1410, -106, 24, 'WRECK_HULL'],
       [1650, -62, 22, 'ARCH'],
       [1910, 48, 24, 'SPIRE'],
       [2140, -59, 15, 'SPIRE'],
       [2460, 42, 19, 'ARCH'],
       [2780, 48, 16, 'SPIRE'],
-    ] as const).map(([x, offset, radius, kind]) => ({ id: `pillar-${x}`, x, y: centerY(x) + offset, radius, kind })),
+    ] as const).map(([x, offset, radius, kind]) => ({ id: `pillar-${x}`, x, y: roadFeatureY(x, offset, radius), radius, kind })),
     currents: ([
       [560, 58, 60, 26],
       [1480, 54, 60, -26],
       [2340, 34, 52, 24],
-    ] as const).map(([x, offset, radius, pushY]) => ({ id: `current-${x}`, x, y: centerY(x) + offset, radius, pushY })),
+    ] as const).map(([x, offset, radius, pushY]) => ({ id: `current-${x}`, x, y: roadFeatureY(x, offset, radius), radius, pushY })),
   };
 }
 
@@ -217,14 +213,16 @@ function breathDeviation(trace: readonly number[]): number | null {
   return count < 2 ? null : Math.sqrt(Math.max(0, squaredDeviation / count));
 }
 
-function clampPredator(predator: Predator): Predator {
+function clampPredator(predator: Predator, previous?: Point): Predator {
   const x = Math.max(0, Math.min(BEACON_X, predator.x));
-  const center = centerY(x);
-  const limit = halfWidth(sectorAt(x)) - PREDATOR_RADIUS;
-  const y = Math.abs(predator.y - center) > limit
-    ? center + Math.sign(predator.y - center) * limit
-    : predator.y;
+  const bounds = canyonBoundsAt(x);
+  const { player } = resolveIslandCollision({ x, y: predator.y }, { x: 0, y: 0 }, PREDATOR_RADIUS, previous);
+  const y = Math.max(bounds.minY + PREDATOR_RADIUS + 0.0001, Math.min(bounds.maxY - PREDATOR_RADIUS - 0.0001, player.y));
   return x === predator.x && y === predator.y ? predator : { ...predator, x, y };
+}
+
+export function spawnCanyonPredator(sector: Sector): Predator {
+  return clampPredator(spawnPredator(sector));
 }
 
 export function createDive(nowMs = 0): DiveState {
@@ -242,7 +240,8 @@ export function createDive(nowMs = 0): DiveState {
     boosting: false,
     inCurrent: false,
     sector: 1,
-    predator: spawnPredator(1),
+    activeRoad: null,
+    predator: spawnCanyonPredator(1),
     oxygen: 100,
     hull: MAX_HULL,
     maxHull: MAX_HULL,
@@ -477,7 +476,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         }
       }
     }
-    player = { x: nextX, y: nextY };
+    ({ player, velocity } = resolveIslandCollision({ x: nextX, y: nextY }, velocity, PLAYER_RADIUS, player));
 
     bio = stepBiometricGameplay(bio, {
       dtMs,
@@ -508,7 +507,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     const crossedBoundary = nextSector !== sector;
     if (crossedBoundary) {
       sector = nextSector;
-      predator = spawnPredator(sector);
+      predator = spawnCanyonPredator(sector);
       leviathanStunMs = 0;
     }
 
@@ -527,8 +526,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       for (const torp of torpedoes) {
         const nx = torp.x + torp.vx * dt;
         const ny = torp.y + torp.vy * dt;
-        if (elapsedMs >= torp.expiresMs || nx <= 0 || nx >= BEACON_X
-            || Math.abs(ny - centerY(nx)) >= halfWidth(sectorAt(nx))) {
+        if (elapsedMs >= torp.expiresMs || nx <= 0 || nx >= BEACON_X || !isInsideCanyon(nx, ny)
+            || resolveIslandCollision({ x: nx, y: ny }, { x: torp.vx, y: torp.vy }, 0, torp).player.y !== ny) {
           continue;
         }
 
@@ -572,7 +571,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
             target: null,
             loudMs: 0,
             quietMs: 0,
-          });
+          }, predator);
           explosions = [...explosions, {
             id: `exp-lev-${elapsedMs}-${leviathanHits}`,
             kind: 'LEVIATHAN_HIT',
@@ -611,7 +610,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       echo: freshEcho,
       stunMs: leviathanStunMs,
       flare: nearestFlare,
-    }));
+    }), predator);
     freshEcho = null;
     const bioRegen = !boosting ? bio.oxygenRegenPerSec * dt : 0;
     oxygen = Math.min(100, Math.max(0, oxygen - oxygenPerSecond * dt + bioRegen));
@@ -643,7 +642,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       hullFlashUntilMs = elapsedMs + 1200;
     }
 
-    if (hull === 0 || Math.abs(player.y - centerY(player.x)) + PLAYER_RADIUS >= halfWidth(sector)
+    if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS)
         || Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE) {
       hull = 0;
       outcome = 'HULL_BREACH';
@@ -670,6 +669,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     boosting,
     inCurrent,
     sector,
+    activeRoad: activeRoadAt(player.x, player.y),
     predator,
     oxygen,
     hull,

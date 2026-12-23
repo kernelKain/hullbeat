@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { activeRoadAt, CANYON_FORKS, canyonBoundsAt, isInsideCanyon } from './canyonNetwork';
 import { centerY, spawnPredator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
 import {
@@ -91,7 +92,7 @@ describe('stealth engine', () => {
     expect(new Set(features.map(({ id }) => id)).size).toBe(features.length);
     for (const { x, y, radius } of features) {
       expect(x - radius - 8).toBeGreaterThanOrEqual(240);
-      expect(Math.abs(y - centerY(x)) + radius).toBeLessThan(halfWidth(sectorAt(x)));
+      expect(isInsideCanyon(x, y, radius)).toBe(true);
     }
     for (const mine of world.mines) {
       for (let x = mine.x - mine.radius - 8; x <= mine.x + mine.radius + 8; x += 1) {
@@ -154,8 +155,40 @@ describe('stealth engine', () => {
     const start = { ...createDive(), player: { x: 999, y: 0 } };
     const moved = stepDive(start, input(50, { move: { x: 1, y: 0 } }));
     expect(moved.sector).toBe(2);
-    expect(moved.predator).toMatchObject({ y: 60, state: 'PATROL' });
+    expect(moved.predator.state).toBe('PATROL');
     expect(moved.predator.x).toBeCloseTo(1500, 0);
+    expect(isInsideCanyon(moved.predator.x, moved.predator.y, 10)).toBe(true);
+  });
+
+  it('allows the widened north road and records its identity for the radar', () => {
+    const x = 2360;
+    const start = { ...createDive(), sector: 3 as const, player: { x, y: centerY(x) - 150 }, predator: spawnPredator(3) };
+    const next = stepDive(start, input(50));
+    expect(next).toMatchObject({
+      status: 'ACTIVE_DIVE', hull: 3, player: start.player, activeRoad: { side: 'NORTH', name: 'OBSIDIAN ARCHWAY' },
+    });
+  });
+
+  it('slides a steering submarine along its side of a seamount without losing hull plates', () => {
+    const x = 530;
+    const edge = canyonBoundsAt(x).island!.minY;
+    const start = { ...createDive(), player: { x, y: edge - 9 }, velocity: { x: 12, y: 68 } };
+    const next = stepDive(start, input(50, { move: { x: 1, y: 1 } }));
+    expect(next).toMatchObject({ status: 'ACTIVE_DIVE', hull: 3, activeRoad: { side: 'NORTH' } });
+    expect(next.player.x).toBeGreaterThan(x);
+    expect(isInsideCanyon(next.player.x, next.player.y, 8)).toBe(true);
+  });
+
+  it('places pickups and current zones in water and gives the forks distinct rewards', () => {
+    const world = createDive();
+    const route = ({ x, y }: { x: number; y: number }) => activeRoadAt(x, y)?.side;
+    for (const feature of [...world.salvagePods, ...world.resonanceCaches, ...world.currents]) {
+      expect(isInsideCanyon(feature.x, feature.y, feature.radius)).toBe(true);
+    }
+    expect(world.salvagePods.map(route)).toEqual(['SOUTH', 'NORTH', 'SOUTH']);
+    expect(route(world.oxygenVents[0]!)).toBe('NORTH');
+    expect(route(world.resonanceCaches[0]!)).toBe('SOUTH');
+    expect(route(world.currents[1]!)).toBe('SOUTH');
   });
 
   it('increases oxygen burn with breath-difference variance, not steady trace slope', () => {
@@ -237,8 +270,8 @@ describe('stealth engine', () => {
   });
 
   it('places a whisper at its pre-move position and expires it after 5 simulated seconds', () => {
-    const origin = { x: 500, y: -10 };
-    const start = { ...createDive(), player: origin, predator: { ...spawnPredator(1), x: 725, y: 0 } };
+    const origin = { x: CANYON_FORKS[0]!.startX - 15, y: -10 };
+    const start = { ...createDive(), player: origin, predator: { ...spawnPredator(1), x: origin.x + 225, y: 0 } };
     const whisper = sample(100, { deltaBpm: 12, whisperStarted: true, respiratoryLockPaused: true });
     let dive = stepDive(start, input(100, { move: { x: 1, y: 0 }, sensor: whisper }));
     const echo = { ...origin, expiresMs: 5100 };
@@ -289,10 +322,13 @@ describe('stealth engine', () => {
     expect(wall).toMatchObject({ status: 'DEBRIEF', outcome: 'HULL_BREACH', hull: 0, player: { x: 3000 } });
     expect(collision).toMatchObject({ status: 'DEBRIEF', outcome: 'HULL_BREACH', hull: 0 });
     expect(stepDive(wall, input(100))).toBe(wall);
-    expect(createDive(100)).toMatchObject({
+    const restarted = createDive(100);
+    expect(restarted).toMatchObject({
       nowMs: 100, lastSampleMs: null, elapsedMs: 0, status: 'ACTIVE_DIVE', outcome: null, oxygen: 100,
-      player: { x: 0, y: 0 }, sector: 1, predator: spawnPredator(1), echo: null, pingUntilMs: 0, error: null,
+      player: { x: 0, y: 0 }, sector: 1, activeRoad: null,
+      predator: { x: 500, state: 'PATROL', target: null }, echo: null, pingUntilMs: 0, error: null,
     });
+    expect(isInsideCanyon(restarted.predator.x, restarted.predator.y, 10)).toBe(true);
   });
 
   it('ends the dive when oxygen runs out and clamps movement at the entrance', () => {
@@ -303,11 +339,12 @@ describe('stealth engine', () => {
   });
 
   it('requires steering in the final sector', () => {
-    let state = createDive();
+    let state: DiveState = { ...createDive(), sector: 3, player: { x: 2000, y: 0 }, predator: spawnPredator(3) };
     for (let t = 50; t <= 130_000 && !state.outcome; t += 50) {
       state = stepDive(state, input(t, { move: { x: 1, y: 0 } }));
     }
     expect(state).toMatchObject({ sector: 3, outcome: 'HULL_BREACH' });
+    expect(isInsideCanyon(state.player.x, state.player.y, 8)).toBe(false);
   });
 
   it('keeps the predator inside the tightest canyon for a patrol cycle', () => {
@@ -317,7 +354,7 @@ describe('stealth engine', () => {
     for (let t = 50; t <= 24_000; t += 50) {
       state = stepDive(state, input(t));
       const { x, y } = state.predator;
-      expect(Math.abs(y - centerY(x)) + 10).toBeLessThanOrEqual(halfWidth(3) + 1e-8);
+      expect(isInsideCanyon(x, y, 10)).toBe(true);
     }
     expect(state.status).toBe('ACTIVE_DIVE');
   });
@@ -446,7 +483,7 @@ describe('stealth engine', () => {
     expect(world.rockPillars.length).toBeGreaterThanOrEqual(9);
     expect(world.currents).toHaveLength(3);
     for (const pillar of world.rockPillars) {
-      expect(Math.abs(pillar.y - centerY(pillar.x)) + pillar.radius).toBeLessThan(halfWidth(sectorAt(pillar.x)));
+      expect(isInsideCanyon(pillar.x, pillar.y, pillar.radius)).toBe(true);
     }
   });
 

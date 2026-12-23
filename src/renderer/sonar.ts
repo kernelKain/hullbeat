@@ -1,5 +1,6 @@
+import { CANYON_END_X, CANYON_FORKS, canyonBoundsAt, canyonOuterHalfWidthAt, type CanyonRoad } from '../engine/canyonNetwork';
 import { centerY, type Point } from '../engine/predatorAi';
-import { halfWidth, sectorAt, type DiveState } from '../engine/stealthEngine';
+import type { DiveState } from '../engine/stealthEngine';
 import type { ConsoleFrame } from './fixtureDive';
 
 const TAU = Math.PI * 2;
@@ -81,7 +82,7 @@ function grid(ctx: CanvasRenderingContext2D, w: number, h: number, p: Projection
 }
 
 function coast(world: number, side: number): number {
-  return centerY(world) + side * halfWidth(sectorAt(world));
+  return centerY(world) + side * canyonOuterHalfWidthAt(world);
 }
 
 function drawLand(
@@ -176,6 +177,70 @@ function drawLand(
   ctx.strokeStyle = ping ? '#b5ffdc' : '#83e8bc';
   ctx.lineWidth = 1.35;
   ctx.stroke(shore);
+}
+
+function drawForks(
+  ctx: CanvasRenderingContext2D, w: number, h: number, p: Projection, road: CanyonRoad | null, ping: number,
+) {
+  ctx.save();
+  for (const fork of CANYON_FORKS) {
+    if (p.x(fork.startX) > w || p.x(fork.endX) < 0) continue;
+    const steps = 48;
+    const at = (i: number) => fork.startX + (fork.endX - fork.startX) * i / steps;
+    const outline = (scale: number) => {
+      const island = new Path2D();
+      island.moveTo(p.x(fork.startX), p.y(fork.islandCenterY(fork.startX)));
+      for (let i = 1; i <= steps; i += 1) {
+        const x = at(i);
+        island.lineTo(p.x(x), p.y(fork.islandCenterY(x) - scale * fork.islandHalfWidthAt(x)));
+      }
+      for (let i = steps - 1; i >= 0; i -= 1) {
+        const x = at(i);
+        island.lineTo(p.x(x), p.y(fork.islandCenterY(x) + scale * fork.islandHalfWidthAt(x)));
+      }
+      island.closePath();
+      return island;
+    };
+
+    const island = outline(1);
+    ctx.fillStyle = '#14382b';
+    ctx.fill(island);
+    ctx.strokeStyle = ping ? '#b5ffdc' : '#83e8bc';
+    ctx.lineWidth = 1.4;
+    ctx.stroke(island);
+    ctx.lineWidth = 0.8;
+    ctx.strokeStyle = '#5caa8b9a';
+    ctx.stroke(outline(0.74));
+    ctx.stroke(outline(0.46));
+
+    for (const [branch, guide, color] of [
+      [fork.north, fork.northCenterY, '#87dbc4'],
+      [fork.south, fork.southCenterY, '#ffc57e'],
+    ] as const) {
+      const isActive = road === branch;
+      ctx.strokeStyle = isActive ? color : `${color}80`;
+      ctx.lineWidth = isActive ? 1.5 : 1;
+      ctx.setLineDash([5, 5]);
+      ctx.beginPath();
+      ctx.moveTo(p.x(fork.startX), p.y(guide(fork.startX)));
+      for (let i = 1; i <= steps; i += 1) ctx.lineTo(p.x(at(i)), p.y(guide(at(i))));
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      const anchor = at(steps / 2);
+      const x = p.x(anchor), y = p.y(guide(anchor)) - 8;
+      if (x >= 8 && x <= w - 8 && y >= 12 && y <= h - 8) {
+        const title = w >= 625 && h >= 250 ? `${branch.side} · ${branch.name}` : branch.side;
+        ctx.font = '600 9px "JetBrains Mono", "DejaVu Sans Mono", monospace';
+        const width = ctx.measureText(title).width;
+        const left = Math.max(5, Math.min(w - width - 5, x - width / 2));
+        ctx.fillStyle = '#081a12e8';
+        ctx.fillRect(left - 3, y - 9, width + 6, 12);
+        label(ctx, title, left, y, color);
+      }
+    }
+  }
+  ctx.restore();
 }
 
 function sweepBeam(
@@ -505,9 +570,9 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
   for (const gate of dive.listeningGates) {
     const gx = p.x(gate.x);
     if (gx < -10 || gx > w + 10) continue;
-    const hw = halfWidth(sectorAt(gate.x));
-    const top = p.y(centerY(gate.x) - hw);
-    const bot = p.y(centerY(gate.x) + hw);
+    const { minY, maxY } = canyonBoundsAt(gate.x);
+    const top = p.y(minY);
+    const bot = p.y(maxY);
     ctx.strokeStyle = gate.unlocked ? '#4dffb888' : gate.syncProgress > 0.35 ? '#ffb84d' : '#ff5560';
     ctx.lineWidth = gate.unlocked ? 1 : 2;
     ctx.setLineDash(gate.unlocked ? [4, 6] : []);
@@ -589,6 +654,7 @@ export function drawSonar(
   grid(ctx, w, h, p, dive.player, t);
   drawLand(ctx, w, h, p, dive.player, -1, wallPulse);
   drawLand(ctx, w, h, p, dive.player, 1, wallPulse);
+  drawForks(ctx, w, h, p, dive.activeRoad, wallPulse);
   sweepBeam(ctx, cx, cy, radius, t, reduced);
   drawReticle(ctx, cached);
   acoustic(ctx, cx, cy, dive.ringR * scale, dive.cabinNoise ? AMBER : MINT);
@@ -601,8 +667,8 @@ export function drawSonar(
     ctx.stroke();
   }
 
-  const beaconX = p.x(3000);
-  const beaconY = p.y(centerY(3000));
+  const beaconX = p.x(CANYON_END_X);
+  const beaconY = p.y(centerY(CANYON_END_X));
   if (beaconX > 18 && beaconX < w - 18) {
     ctx.strokeStyle = '#9affd5b9';
     circle(ctx, beaconX, beaconY, 14);

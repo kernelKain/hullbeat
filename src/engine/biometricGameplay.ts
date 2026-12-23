@@ -1,5 +1,6 @@
 import type { SensorMode } from '../shared/contracts';
-import { centerY, type Point } from './predatorAi';
+import { roadFeatureY } from './canyonNetwork';
+import type { Point } from './predatorAi';
 
 export type BreathPhase = 'INHALE' | 'EXHALE' | 'STEADY';
 
@@ -98,13 +99,13 @@ export function createBiometricWorld(): BiometricWorldState {
     })),
     activeGateId: null,
     resonanceCaches: ([
-      [580, -48],
+      [580, 94],
       [1490, 52],
       [2320, -42],
     ] as const).map(([x, offset], idx) => ({
       id: `cache-${idx + 1}`,
       x,
-      y: centerY(x) + offset,
+      y: roadFeatureY(x, offset, 20),
       radius: 20,
       unlocked: false,
     })),
