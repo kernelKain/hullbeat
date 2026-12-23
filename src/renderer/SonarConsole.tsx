@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
 import { DEAD_SILENT_CHARGE_MS, DEAD_SILENT_WINDOW_MS } from '../engine/biometricGameplay';
-import type { Point } from '../engine/predatorAi';
+import { PULSE_AGGRO_THRESHOLD, type Point } from '../engine/predatorAi';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
 import { MAX_ALTITUDE, MIN_ALTITUDE } from '../engine/stealthEngine';
@@ -21,6 +21,7 @@ import { LiveDive, type DiveSession } from './liveDive';
 import { MissionGuideTracker } from './missionGuide';
 import { Oscilloscope } from './Oscilloscope';
 import { AbyssalScene, isWebGLAvailable, type CameraMode } from './scene3d/AbyssalScene';
+import { SignalImpactRibbon } from './SignalImpactRibbon';
 import { drawScope } from './scopes';
 import { drawSonar, sonarScale } from './sonar';
 import { TelemetryRail, type SteerKey } from './TelemetryRail';
@@ -202,6 +203,7 @@ function ConsoleSession({
   const tap = useRef<{ key: SteerKey; until: number } | null>(null);
   const audio = useRef<HydrophoneAudio | null>(null);
   const heartbeatRing = useRef<SVGCircleElement>(null);
+  const heartbeatEdge = useRef<HTMLDivElement>(null);
   const telemetryTab = useRef<HTMLButtonElement>(null);
   const previewButton = useRef<HTMLButtonElement>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
@@ -643,6 +645,11 @@ function ConsoleSession({
       });
       const still = motion.current.manual || motion.current.system;
       if (heartbeatRing.current) heartbeatRing.current.style.opacity = String(still ? 0 : heartbeat);
+      if (heartbeatEdge.current) {
+        const highPulse = active && (next.deltaBpm ?? 0) >= PULSE_AGGRO_THRESHOLD;
+        heartbeatEdge.current.dataset.active = String(highPulse);
+        heartbeatEdge.current.style.opacity = String(highPulse ? 0.27 + (still ? 0 : heartbeat * 0.36) : 0);
+      }
       const deepPing = next.dive.deepEchoPings > before.dive.deepEchoPings;
       if (deepPing || next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing(deepPing);
       if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
@@ -882,6 +889,7 @@ function ConsoleSession({
             <canvas ref={mapCanvas} aria-hidden="true" />
           </div>
           <div className="hb-vignette-stress" style={{ opacity: stress }} aria-hidden="true" />
+          <div ref={heartbeatEdge} className="hb-vignette-heartbeat" aria-hidden="true" />
           <div className="hb-vignette-hit" style={{ opacity: mineFlash }} aria-hidden="true" />
           <div className="hb-vignette-alert" style={{ opacity: isReduced ? 0 : scareUi.redAlertAlpha }} aria-hidden="true" />
           <div className="hb-vignette-pickup" style={{ opacity: supply ? Math.max(0, 1 - supplyAge / 1400) : 0 }} aria-hidden="true" />
@@ -919,6 +927,7 @@ function ConsoleSession({
           </div>
           <div className="hb-guide-dock">
             {!outcome && <CameraSignalReadout pushFps={lightStats?.pushFps} pulseConf={lost ? null : view.frame.pulseConf} />}
+            {!status && <SignalImpactRibbon impacts={dive.signalImpacts} elapsedMs={dive.elapsedMs} />}
             {guideVisible && !status && <div className="hb-guide-bar">
               <div className="hb-guide-copy" aria-live="polite">
                 <strong>{guide.allComplete ? 'MISSION COMPLETE' : `[${guide.badge}] ${guide.title}`}</strong>
@@ -941,6 +950,13 @@ function ConsoleSession({
                 : checkpointSaved && <span className="hb-checkpoint-pill">CHECKPOINT SAVED · {dive.checkpointRetries} RETRY</span>}
               {cacheUnlocked && <span className="hb-cache-pill">VOICE CACHE UNLOCKED · +1 TORP · +1 FLARE</span>}
               {dive.gateAlarmUntilMs > dive.elapsedMs && !status && <span className="hb-scare-pill">GATE ALARM BREACH · +180m NOISE</span>}
+              {!status && dive.predator.searchlight?.contact === 'DETECTED' && <span className="hb-scare-pill">SEARCHLIGHT CONTACT · HOLD BREATH TO EVADE</span>}
+              {!status && dive.predator.searchlight?.contact === 'EVADED' && <span className="hb-checkpoint-pill">SWEEP EVADED · FLOODLIGHTS OFF</span>}
+              {!status && dive.blackout && <span className="hb-blackout-pill">
+                {dive.blackout.reveal === 'DEEP_ECHO' ? 'BLACKOUT · DEEP ECHO WIREFRAME'
+                  : dive.blackout.reveal === 'SONAR' ? 'BLACKOUT · SHORT-RANGE SONAR'
+                    : 'BLACKOUT · CLOSE EYES 0.5s OR PRESS SPACE'}
+              </span>}
             </div>
             {radioCue && !outcome && !status && <div className="hb-radio-caption" role="status">
               <strong>HB–02 RADIO</strong><span>{VOICE_LINES[radioCue]}</span>
@@ -1070,8 +1086,9 @@ function ConsoleSession({
               <dt>Supply &amp; O₂ Beacons</dt><dd>Restore +30% O₂, +1 hull plate, and +1 torpedo at each beacon, up to capacity.</dd>
               <dt>Checkpoint Buoys</dt><dd>Pass close to save your supplies and position. One hull breach per dive can return you to the latest buoy.</dd>
               <dt>Bio-Lock Iris Gates</dt><dd>Open the central aperture with calm breathing for 2.5s, a calm pulse, or Dead Silent. Throttling against a locked iris can force it open at the cost of an alarm burst.</dd>
-              <dt>Sonic Seal Vaults</dt><dd>Speak or whisper within 110 m of a violet Voice Resonance Cache to get +1 Torpedo &amp; +1 Flare.</dd>
-              <dt>Anglerfish Leviathan</dt><dd>Hunts loud submarines, lunges close-in, and retreats when stunned by a torpedo (2× stun under Eye-Shutter Deep Echo).</dd>
+              <dt>Sonic Seal Vaults</dt><dd>Speak within 110 m of a violet vault to open it and get +1 Torpedo &amp; +1 Flare. Press F for a keyboard decoy if visual speech is unavailable.</dd>
+              <dt>Anglerfish Leviathan</dt><dd>A higher pulse lets it hear farther and hunt faster. In Sectors 2–3, move outside the sweep or use Dead Silent to cut floodlights and evade detection.</dd>
+              <dt>Blackout pockets</dt><dd>Close your eyes for 0.5s to reveal terrain and double torpedo stun time. SPACE gives a shorter-range sonar view without a shutter signal.</dd>
             </dl>
           </section>
           <section aria-labelledby="hb-manual-biometrics">

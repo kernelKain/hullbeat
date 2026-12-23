@@ -310,6 +310,31 @@
   gap: 6px;
   pointer-events: none;
 }
+.hb-impact-ribbon {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  width: 100%;
+  font: 650 clamp(8px, 0.7vw, 10px) / 1.25 var(--font-mono);
+}
+.hb-impact-ribbon > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid #416d61;
+  border-radius: 3px;
+  background: #091b16ed;
+  color: #aac8be;
+}
+.hb-impact-ribbon [data-effect] { color: #b5ffe8; border-color: #5c9d85; }
+.hb-impact-ribbon [data-signal="PULSE"][data-effect] { color: #ffb2bd; border-color: #ac5667; }
+.hb-impact-ribbon [data-signal="SHUTTER"][data-effect] { color: #90eaff; border-color: #5693a5; }
+.hb-viewport-status .hb-blackout-pill { color: #b5eeff; border-color: #56899a; }
+@media (max-width: 560px) {
+  .hb-impact-ribbon { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .hb-impact-ribbon > div { grid-template-columns: auto minmax(0, 1fr); gap: 4px; }
+}
 .hb-guide-bar {
   pointer-events: auto;
   display: grid;
@@ -354,9 +379,10 @@
   0%, 100% { filter: drop-shadow(0 0 2px #ff5c5c55); }
   50% { filter: drop-shadow(0 0 7px #ff5c5cc0); }
 }
-.hb-vignette-stress, .hb-vignette-hit, .hb-vignette-alert, .hb-vignette-pickup { position: absolute; inset: 0; pointer-events: none; }
+.hb-vignette-stress, .hb-vignette-heartbeat, .hb-vignette-hit, .hb-vignette-alert, .hb-vignette-pickup { position: absolute; inset: 0; pointer-events: none; }
 .hb-vignette-alert { background: radial-gradient(ellipse, #ff2e3810 38%, #ff2638b8 98%); }
 .hb-vignette-stress { background: radial-gradient(ellipse, transparent 39%, #ae23358c 84%, #cc2838d1); transition: opacity 180ms linear; }
+.hb-vignette-heartbeat { background: radial-gradient(ellipse, transparent 46%, #a4143961 76%, #df2446 100%); opacity: 0; }
 .hb-vignette-hit { background: radial-gradient(ellipse, #d24d3413 44%, #ff693ac9 96%); }
 .hb-vignette-pickup { background: radial-gradient(ellipse, transparent 48%, #59eafa80 93%); }
 .hb-viewport-status { display: flex; justify-content: center; flex-wrap: wrap; gap: 5px; pointer-events: none; }

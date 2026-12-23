@@ -14,6 +14,35 @@ const holdInput: BiometricStepInput = {
 };
 
 describe('biometricGameplay', () => {
+  it('records pulse aggro when the threshold is crossed, without replaying on a held reading', () => {
+    const input = { ...holdInput, nowMs: 50, deltaBpm: 12 };
+    const world = stepBiometricGameplay(createBiometricWorld(), input);
+    expect(world.signalImpacts?.PULSE).toEqual({ kind: 'PULSE', effect: 'AGGRO_INCREASED', deltaBpm: 12, atMs: 50 });
+    expect(stepBiometricGameplay(world, { ...input, nowMs: 100 }).signalImpacts.PULSE).toBe(world.signalImpacts.PULSE);
+  });
+
+  it('attributes iris sync to fresh calm breathing without crediting a degraded fallback', () => {
+    const world = createBiometricWorld();
+    const gate = world.listeningGates[0]!;
+    const calm = { ...holdInput, nowMs: 50, player: { x: gate.x - 22, y: gate.apertureY },
+      breathTrace: [0.1, 0.2, 0.1, 0.2], breathStd: 0.3 };
+    expect(stepBiometricGameplay(world, calm).signalImpacts?.BREATH)
+      .toEqual({ kind: 'BREATH', effect: 'IRIS_SYNC', atMs: 50 });
+    const degraded = stepBiometricGameplay(world, { ...calm, breathFresh: false, sensorMode: 'PULSE_ACOUSTIC_DEGRADED' });
+    expect(degraded.listeningGates[0]!.syncProgress).toBeGreaterThan(0);
+    expect(degraded.signalImpacts.BREATH).toBeUndefined();
+  });
+
+  it('records visual speech and eye shutter as distinct impacts tied to their effects', () => {
+    const world = stepBiometricGameplay(createBiometricWorld(), {
+      ...holdInput, nowMs: 50, talking: true, speechDecoyFired: true, eyeShutterFired: true, inBlackout: true,
+    });
+    expect(world.signalImpacts).toMatchObject({
+      SPEECH: { kind: 'SPEECH', effect: 'DECOY_DEPLOYED', atMs: 50 },
+      SHUTTER: { kind: 'SHUTTER', effect: 'BLACKOUT_REVEALED', atMs: 50 },
+    });
+  });
+
   it('defines a 40m Bio-Lock aperture and shows progress before unsealing on calm breathing', () => {
     let world = createBiometricWorld();
     const gate = world.listeningGates[0]!;

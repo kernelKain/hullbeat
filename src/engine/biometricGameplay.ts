@@ -1,8 +1,15 @@
 import type { ComposureGrade, SensorMode } from '../shared/contracts';
 import { roadFeatureY } from './canyonNetwork';
-import { centerY, type Point } from './predatorAi';
+import { centerY, PULSE_AGGRO_THRESHOLD, type Point } from './predatorAi';
 
 export type BreathPhase = 'INHALE' | 'EXHALE' | 'STEADY';
+
+type PulseImpact = { kind: 'PULSE'; effect: 'AGGRO_INCREASED'; deltaBpm: number; atMs: number };
+type BreathImpact = { kind: 'BREATH'; effect: 'IRIS_SYNC' | 'SILENT_BALLAST' | 'DEAD_SILENT' | 'SEARCHLIGHT_EVADED'; atMs: number };
+type SpeechImpact = { kind: 'SPEECH'; effect: 'DECOY_DEPLOYED' | 'VAULT_UNLOCKED'; atMs: number };
+type ShutterImpact = { kind: 'SHUTTER'; effect: 'DEEP_ECHO' | 'BLACKOUT_REVEALED'; atMs: number };
+export type SignalImpactEvent = PulseImpact | BreathImpact | SpeechImpact | ShutterImpact;
+export type SignalImpacts = { readonly [K in SignalImpactEvent['kind']]?: Extract<SignalImpactEvent, { kind: K }> };
 
 export interface ListeningGate {
   id: string;
@@ -25,6 +32,8 @@ export interface ResonanceCache {
 }
 
 export interface BiometricWorldState {
+  signalImpacts: SignalImpacts;
+  pulseAggroActive: boolean;
   breathHoldArmed: boolean;
   flatBreathMs: number;
   deadSilentActive: boolean;
@@ -61,6 +70,9 @@ export interface BiometricStepInput {
   breathTrace: readonly number[];
   sensorMode: SensorMode;
   talking: boolean;
+  speechDecoyFired?: boolean;
+  manualDecoyFired?: boolean;
+  inBlackout?: boolean;
   eyeShutterFired: boolean;
 }
 
@@ -107,6 +119,8 @@ export function computeBreathPhase(trace: readonly number[]): BreathPhase {
 
 export function createBiometricWorld(): BiometricWorldState {
   return {
+    signalImpacts: {},
+    pulseAggroActive: false,
     breathHoldArmed: false,
     flatBreathMs: 0,
     deadSilentActive: false,
@@ -181,6 +195,7 @@ export function stepBiometricGameplay(
     (input.breathBpm !== null && input.breathBpm > 20)
     || (input.breathStd !== null && input.breathStd > 1.0)
   );
+  const liveBreath = input.breathFresh && input.sensorMode === 'FULL_TELEMETRY';
   const tail = input.breathTrace.slice(-6);
   const holdSignal = input.breathFresh && input.sensorMode === 'FULL_TELEMETRY' && tail.length === 6
     && tail.every(Number.isFinite) && input.breathBpm !== null && input.breathBpm > 0
@@ -212,6 +227,7 @@ export function stepBiometricGameplay(
   const ringMultiplier = silentBallastActive ? 0.65 : 1;
   let listeningGates = state.listeningGates;
   let activeGateId: string | null = null;
+  let liveIrisSync = false;
   let gateAlarmUntilMs = state.gateAlarmUntilMs;
   let lastGateUnlockMs = state.lastGateUnlockMs;
   const calmEnoughForGate = !input.talking && !input.boosting && !input.noisy
@@ -230,6 +246,8 @@ export function stepBiometricGameplay(
 
       if (deadSilentActive || calmEnoughForGate) {
         syncProgress = deadSilentActive ? 1 : clamp(syncProgress + GATE_SYNC_RATE * dt, 0, 1);
+        liveIrisSync = Boolean(liveBreath && breathCalm && (gate.syncProgress === 0 || state.activeGateId !== gate.id)
+          && syncProgress > gate.syncProgress);
         bypassProgress = clamp(bypassProgress - 0.5 * dt, 0, 1);
         if (syncProgress >= 1) {
           unlocked = true;
@@ -259,11 +277,10 @@ export function stepBiometricGameplay(
     }
   }
 
-  // 2. Voice-Activated Acoustic Resonance Caches
   let resonanceCaches = state.resonanceCaches;
   let cacheRewardGranted = false;
   let lastCacheUnlockMs = state.lastCacheUnlockMs;
-  if (input.talking) {
+  if (input.talking || input.manualDecoyFired) {
     for (let i = 0; i < resonanceCaches.length; i += 1) {
       const cache = resonanceCaches[i]!;
       if (cache.unlocked) continue;
@@ -276,12 +293,27 @@ export function stepBiometricGameplay(
     }
   }
 
-  // 3. Eye-Shutter Deep Echolocation Super-Ping
   const deepEchoUntilMs = input.eyeShutterFired
     ? Math.max(state.deepEchoUntilMs, input.nowMs + DEEP_ECHO_MS)
     : state.deepEchoUntilMs;
 
+  const atMs = input.nowMs;
+  const pulseAggroActive = input.deltaBpm !== null && input.deltaBpm >= (state.pulseAggroActive ? 9 : PULSE_AGGRO_THRESHOLD);
+  let signalImpacts = state.signalImpacts;
+  if (pulseAggroActive && !state.pulseAggroActive && input.deltaBpm !== null) {
+    signalImpacts = { ...signalImpacts, PULSE: { kind: 'PULSE', effect: 'AGGRO_INCREASED', atMs, deltaBpm: input.deltaBpm } };
+  }
+  const breathEffect = deadSilentActive && !state.deadSilentActive ? 'DEAD_SILENT' : liveIrisSync ? 'IRIS_SYNC'
+    : liveBreath && silentBallastActive && !state.silentBallastActive ? 'SILENT_BALLAST' : null;
+  if (breathEffect) signalImpacts = { ...signalImpacts, BREATH: { kind: 'BREATH', effect: breathEffect, atMs } };
+  const speechEffect = cacheRewardGranted && input.talking ? 'VAULT_UNLOCKED' : input.speechDecoyFired ? 'DECOY_DEPLOYED' : null;
+  if (speechEffect) signalImpacts = { ...signalImpacts, SPEECH: { kind: 'SPEECH', effect: speechEffect, atMs } };
+  if (input.eyeShutterFired) {
+    signalImpacts = { ...signalImpacts, SHUTTER: { kind: 'SHUTTER', atMs, effect: input.inBlackout ? 'BLACKOUT_REVEALED' : 'DEEP_ECHO' } };
+  }
   return {
+    signalImpacts,
+    pulseAggroActive,
     breathHoldArmed,
     flatBreathMs,
     deadSilentActive,

@@ -5,6 +5,36 @@ describe('predator AI', () => {
   const player = { x: 560, y: 60 };
   const step = { dtMs: 50, elapsedMs: 50, sector: 1, player, ringR: 65, echo: null } as const;
 
+  it('extends effective detection radius when pulse rises without changing the input sonar ring', () => {
+    const p = spawnPredator(1);
+    const input = { ...step, player: { x: p.x + 96, y: p.y }, ringR: 72 };
+    expect(stepPredator(p, { ...input, deltaBpm: 4 }).state).toBe('PATROL');
+    expect(stepPredator(p, { ...input, deltaBpm: 12 }).state).toBe('INVESTIGATE_ECHO');
+  });
+
+  it('pursues at least 15% faster at +12 BPM than at +4 BPM', () => {
+    const target = { x: 660, y: 60 };
+    const p = { ...spawnPredator(1), state: 'HUNT' as const, target, loudMs: 1600 };
+    const input = { ...step, player: target, ringR: 200 };
+    const calm = stepPredator(p, { ...input, deltaBpm: 4 });
+    const panic = stepPredator(p, { ...input, deltaBpm: 12 });
+    expect(panic.x - p.x).toBeGreaterThan((calm.x - p.x) * 1.15);
+  });
+
+  it('detects a moving or lit sub in the sweeping cone but spares unlit stationary and Dead Silent subs', () => {
+    const p = spawnPredator(2);
+    const input = { ...step, sector: 2 as const, elapsedMs: 0, player: { x: p.x - 68, y: p.y, z: 0 },
+      ringR: 30, searchlightEnabled: true, playerMoving: false, playerLit: true };
+    const lit = stepPredator(p, input);
+    expect(lit).toMatchObject({ state: 'INVESTIGATE_ECHO', searchlight: { contact: 'DETECTED' } });
+    expect(stepPredator(p, { ...input, playerLit: false, playerMoving: true }).searchlight?.contact).toBe('DETECTED');
+    expect(stepPredator(p, { ...input, playerLit: false }).searchlight?.contact).toBe('CLEAR');
+    expect(stepPredator(p, { ...input, deadSilent: true, playerMoving: true }).searchlight?.contact).toBe('EVADED');
+    expect(stepPredator(p, { ...input, player: { ...input.player, y: p.y + 85 } }).searchlight?.contact).toBe('CLEAR');
+    expect(stepPredator(p, { ...input, searchlightEnabled: false }).searchlight).toBeUndefined();
+    expect(stepPredator(p, { ...input, elapsedMs: 1600 }).searchlight?.headingRad).not.toBe(lit.searchlight?.headingRad);
+  });
+
   it('spawns per sector and patrols around home without changing its interest target', () => {
     expect(spawnPredator(2)).toMatchObject({ x: 1500, y: 60, state: 'PATROL', target: null });
     expect(centerY(250)).toBeCloseTo(90);

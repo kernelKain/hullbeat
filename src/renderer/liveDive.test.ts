@@ -171,6 +171,17 @@ describe('LiveDive', () => {
     expect(dive.tick(16, idle).dive).toMatchObject({ status: 'ACTIVE_DIVE', echo: null });
   });
 
+  it('deploys a keyboard decoy without reporting visual speech', () => {
+    const dive = new LiveDive();
+    dive.pushFrame(frame(0));
+    dive.tick(16, { x: 0, y: 0 });
+    dive.whisper();
+    const after = dive.tick(16, { x: 0, y: 0 }).dive;
+    expect(after.echo).not.toBeNull();
+    expect(after.signalImpacts.SPEECH).toBeUndefined();
+    expect(after.respiratoryLockPaused).toBe(false);
+  });
+
   it('does not move the clock backward or refresh stale age with a duplicate', () => {
     const dive = new LiveDive();
     dive.pushFrame(frame(100));

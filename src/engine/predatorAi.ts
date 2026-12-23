@@ -3,30 +3,59 @@ import type { PredatorState } from '../shared/contracts';
 export interface Point { x: number; y: number }
 export type Sector = 1 | 2 | 3;
 
+export interface PredatorSearchlight {
+  headingRad: number;
+  range: number;
+  halfAngleRad: number;
+  altitude: number;
+  contact: 'CLEAR' | 'DETECTED' | 'EVADED';
+}
+
 export interface Predator extends Point {
   state: PredatorState;
   target: Point | null;
   loudMs: number;
   quietMs: number;
+  searchlight?: PredatorSearchlight;
 }
 
 interface PredatorInput {
   dtMs: number;
   elapsedMs: number;
   sector: Sector;
-  player: Point;
+  player: Point & { z?: number };
   ringR: number;
   echo: Point | null;
   stunMs?: number;
   flare?: Point | null;
   deadSilent?: boolean;
+  deltaBpm?: number | null;
+  searchlightEnabled?: boolean;
+  playerLit?: boolean;
+  playerMoving?: boolean;
 }
 
+export const PULSE_AGGRO_THRESHOLD = 12;
 const HUNT_AFTER_MS = 1500;
 const RETREAT_AFTER_MS = 3000;
 const AMBUSH_LUNGE_RANGE = 95;
 const AMBUSH_LUNGE_MULTIPLIER = 1.28;
 const FLARE_BLIND_RANGE = 180;
+
+function searchlightAt(p: Predator, input: PredatorInput): PredatorSearchlight {
+  const headingRad = Math.PI + Math.sin(input.elapsedMs / 1350) * 0.9;
+  const halfAngleRad = input.sector === 3 ? 0.30 : 0.25;
+  const range = input.sector === 3 ? 125 : 105;
+  const altitude = 6;
+  const dx = input.player.x - p.x;
+  const dy = input.player.y - p.y;
+  const axial = dx * Math.cos(headingRad) + dy * Math.sin(headingRad);
+  const inCone = axial > 0 && axial <= range
+    && axial >= Math.hypot(dx, dy, (input.player.z ?? 0) - altitude) * Math.cos(halfAngleRad);
+  const contact = !inCone ? 'CLEAR' : input.deadSilent ? 'EVADED'
+    : input.playerLit || input.playerMoving ? 'DETECTED' : 'CLEAR';
+  return { headingRad, range, halfAngleRad, altitude, contact };
+}
 
 export function centerY(x: number): number {
   return 90 * Math.sin(x * Math.PI / 500) + 16 * Math.sin(x * Math.PI / 250);
@@ -59,11 +88,15 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
   }
 
   const distance = Math.hypot(p.x - player.x, p.y - player.y);
-  const loud = ringR >= 65 && distance <= ringR + 10 * sector;
   const heard = echo !== null && Math.hypot(p.x - echo.x, p.y - echo.y) <= 230 + 50 * sector;
   const flareDist = flare !== null ? Math.hypot(p.x - flare.x, p.y - flare.y) : Infinity;
   const flareDistracted = flare !== null && flareDist <= 280 + 40 * sector;
   const flareBlinded = flare !== null && flareDist <= FLARE_BLIND_RANGE;
+  const deltaBpm = input.deltaBpm ?? 0;
+  const aggro = Number.isFinite(deltaBpm) ? Math.min(24, Math.max(0, deltaBpm - 4)) / 8 : 0;
+  const searchlight = input.searchlightEnabled && !flareBlinded ? searchlightAt(p, input) : undefined;
+  const loud = !deadSilent && ((ringR >= 65 && distance <= ringR + 10 * sector + 24 * aggro)
+    || searchlight?.contact === 'DETECTED');
   const patrolX = home.x + 85 * Math.sin(elapsedMs / 3500);
   const patrol = { x: patrolX, y: home.y + centerY(patrolX) };
   let { state, target, loudMs, quietMs } = p;
@@ -109,10 +142,13 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
     RETREAT: 48,
   }[state];
   if (flareBlinded) speed *= 0.55;
-  else if (state === 'HUNT' && distance <= AMBUSH_LUNGE_RANGE) speed *= AMBUSH_LUNGE_MULTIPLIER;
+  else if (state === 'HUNT') {
+    speed *= 1 + 0.2 * aggro;
+    if (distance <= AMBUSH_LUNGE_RANGE) speed *= AMBUSH_LUNGE_MULTIPLIER;
+  }
 
   const destination = state === 'PATROL' ? patrol : state === 'RETREAT' ? home : target ?? p;
   const { x, y } = steer(p, destination, speed * dtMs / 1000);
   if (state === 'RETREAT' && x === home.x && y === home.y) return home;
-  return { x, y, state, target, loudMs, quietMs };
+  return { x, y, state, target, loudMs, quietMs, ...(searchlight && { searchlight }) };
 }

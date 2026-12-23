@@ -622,9 +622,30 @@ export function drawSonar(
   ctx.fillStyle = cached.water;
   ctx.fillRect(0, 0, w, h);
   grid(ctx, w, h, p, dive.player, t);
-  drawLand(ctx, w, h, p, dive.player, -1, wallPulse);
-  drawLand(ctx, w, h, p, dive.player, 1, wallPulse);
-  drawForks(ctx, w, h, p, dive.activeRoad, wallPulse);
+  const deepReveal = dive.blackout?.reveal === 'DEEP_ECHO';
+  const terrainPulse = deepReveal ? Math.max(wallPulse, 0.65) : wallPulse;
+  drawLand(ctx, w, h, p, dive.player, -1, terrainPulse);
+  drawLand(ctx, w, h, p, dive.player, 1, terrainPulse);
+  drawForks(ctx, w, h, p, dive.activeRoad, terrainPulse);
+  for (const zone of dive.hazards.blackoutZones) {
+    const left = Math.max(0, p.x(zone.startX));
+    const right = Math.min(w, p.x(zone.endX));
+    if (right <= left) continue;
+    ctx.fillStyle = deepReveal && zone === dive.blackout?.zone ? '#20c8e22b' : '#0409118c';
+    ctx.fillRect(left, 0, right - left, h);
+    ctx.strokeStyle = '#5dc5eb62';
+    ctx.setLineDash([3, 5]);
+    ctx.strokeRect(left, 0, right - left, h);
+    ctx.setLineDash([]);
+  }
+  if (dive.blackout && !deepReveal) {
+    const sight = dive.blackout.sightRange * scale;
+    const fade = ctx.createRadialGradient(cx, cy, sight * 0.45, cx, cy, sight);
+    fade.addColorStop(0, '#04091100');
+    fade.addColorStop(1, '#040911bd');
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, w, h);
+  }
   sweepBeam(ctx, cx, cy, radius, t, reduced);
   drawReticle(ctx, cached);
   acoustic(ctx, cx, cy, dive.ringR * scale, dive.cabinNoise ? AMBER : MINT);
@@ -671,6 +692,18 @@ export function drawSonar(
 
   const px = p.x(dive.predator.x);
   const py = p.y(dive.predator.y);
+  const searchlight = dive.predator.searchlight;
+  if (searchlight) {
+    const { headingRad, halfAngleRad, range, contact } = searchlight;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.arc(px, py, range * scale, headingRad - halfAngleRad, headingRad + halfAngleRad);
+    ctx.closePath();
+    ctx.fillStyle = contact === 'DETECTED' ? '#ff665e36' : '#ffbf6829';
+    ctx.strokeStyle = contact === 'DETECTED' ? RED : AMBER;
+    ctx.fill();
+    ctx.stroke();
+  }
   const size = Math.min(1, Math.max(0.64, w / 900));
   const range = Math.round(Math.hypot(dive.player.x - dive.predator.x, dive.player.y - dive.predator.y));
   if (px > 60 * size && px < w - 60 * size && py > 34 && py < h - 42) {

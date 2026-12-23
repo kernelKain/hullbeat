@@ -35,6 +35,7 @@ export class LiveDive implements DiveSession {
   private pendingPingFired = false;
   private pendingEyeShutter = false;
   private pendingSpace = false;
+  private pendingManualDecoy = false;
   private pendingTorpedo = false;
   private pendingFlare = false;
   private view: ConsoleFrame;
@@ -84,7 +85,11 @@ export class LiveDive implements DiveSession {
     }
   }
 
-  whisper(): void {}
+  whisper(): void {
+    if (!this.paused && !this.view.dive.outcome && this.view.dive.status === 'ACTIVE_DIVE' && this.normalized) {
+      this.pendingManualDecoy = true;
+    }
+  }
 
   fireTorpedo(): void {
     if (!this.paused && !this.view.dive.outcome && this.view.dive.status === 'ACTIVE_DIVE' && this.normalized) {
@@ -144,6 +149,7 @@ export class LiveDive implements DiveSession {
 
   private clearEdges() {
     this.pendingSpace = false;
+    this.pendingManualDecoy = false;
     this.pendingPingFired = false;
     this.pendingEyeShutter = false;
     this.pendingWhisperStarted = false;
@@ -161,6 +167,7 @@ export class LiveDive implements DiveSession {
     const pingFired = !stale && this.pendingPingFired;
     const eyeShutterFired = !stale && this.pendingEyeShutter;
     const whisperStarted = !stale && this.pendingWhisperStarted;
+    const manualDecoy = !stale && this.pendingManualDecoy;
     const fireTorpedo = !stale && this.pendingTorpedo;
     const deployFlare = !stale && this.pendingFlare;
     this.clearEdges();
@@ -183,6 +190,7 @@ export class LiveDive implements DiveSession {
       boost,
       fireTorpedo,
       deployFlare,
+      manualDecoy,
       sensor: { ...sensor, whisperStarted },
       breathBpm: this.frame.breathBpm,
       breathFresh,

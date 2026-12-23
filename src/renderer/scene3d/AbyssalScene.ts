@@ -426,10 +426,13 @@ function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
   const beamShape = new THREE.ConeGeometry(32, 118, 28, 1, true);
   const beamMat = createVolumetricBeamMaterial(0x7efcf0, 0.24);
   const headlights: THREE.SpotLight[] = [];
+  const headlamps: GlowMesh[] = [];
   const beams: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>[] = [];
   for (const z of [-4.1, 4.1]) {
     solid(hull, sphere, steel, [-2.6, -0.55, z], [6.5, 1.35, 1.45]);
-    glow(hull, sphere, CYAN, 1, [3.25, -0.55, z]).scale.setScalar(0.72);
+    const lamp = glow(hull, sphere, CYAN, 1, [3.25, -0.55, z]);
+    lamp.scale.setScalar(0.72);
+    headlamps.push(lamp);
     const source = new THREE.SpotLight(0xc2fff6, BASE_HEADLIGHT_INTENSITY, 310, 0.56, 0.68, 1.45);
     source.position.set(8, -0.5, z);
     source.target.position.set(170, -8, z * 2);
@@ -442,7 +445,7 @@ function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
     root.add(beam);
     beams.push(beam);
   }
-  pointLight(hull, 0x6efbe8, 55, 42, [8.5, 1.5, 0]);
+  const bowLight = pointLight(hull, 0x6efbe8, 55, 42, [8.5, 1.5, 0]);
   const rotor = new THREE.Group();
   rotor.position.x = -12.15;
   hull.add(rotor);
@@ -460,7 +463,7 @@ function submarine(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
     return b;
   });
   const aura = flatRing(root, ring, MINT, 0.53, [0, -4, 0]);
-  return { root, hull, strobe, rotor, exhaust, propBubbles, aura, headlights, beams, beamMat };
+  return { root, hull, strobe, rotor, exhaust, propBubbles, aura, headlights, headlamps, bowLight, beams, beamMat };
 }
 
 function leviathan(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry) {
@@ -878,6 +881,7 @@ export class AbyssalScene {
   private readonly airlock: ReturnType<typeof extraction>;
   private readonly sub: ReturnType<typeof submarine>;
   private readonly predator: ReturnType<typeof leviathan>;
+  private readonly searchlight: THREE.Mesh<THREE.ConeGeometry, ReturnType<typeof createVolumetricBeamMaterial>>;
   private readonly phantom: ReturnType<typeof createPhantomSilhouette>;
   private readonly features: ReturnType<typeof worldObjects>;
   private readonly combat: ReturnType<typeof createCombatPools>;
@@ -920,6 +924,13 @@ export class AbyssalScene {
       this.airlock = extraction(this.scene);
       this.sub = submarine(this.scene, sphere, ring, this.hullTextures);
       this.predator = leviathan(this.scene, sphere, ring);
+      const cone = new THREE.ConeGeometry(1, 1, 28, 1, true);
+      cone.translate(0, -0.5, 0);
+      cone.rotateZ(Math.PI / 2);
+      this.searchlight = new THREE.Mesh(cone, createVolumetricBeamMaterial(0xffc477, 0.65));
+      this.searchlight.name = 'Predator Sonar Searchlight';
+      this.searchlight.visible = false;
+      this.scene.add(this.searchlight);
       this.phantom = createPhantomSilhouette(this.scene);
       this.features = worldObjects(this.scene, sphere, ring, this.basaltTextures, this.hullTextures);
       this.composer = new EffectComposer(this.renderer);
@@ -977,24 +988,31 @@ export class AbyssalScene {
     const t = reducedMotion ? 0 : timeMs / 1000;
     const progress = sonarWaveProgress(dive.elapsedMs, dive.pingUntilMs);
     const scan = progress === null ? 0 : 1 - progress;
+    const blackout = dive.blackout;
+    const deepReveal = blackout?.reveal === 'DEEP_ECHO';
+    const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
 
     // 3-Sector biome transition
     const biome = sectorBiomePalette(dive.player.x);
-    this.bgColor.setHex(biome.fogHex);
-    this.fog.color.setHex(biome.fogHex);
-    this.fog.density = lerp(this.fog.density, sectorFogDensity(dive.sector), damping);
+    const fogHex = blackout ? 0x06090d : biome.fogHex;
+    const baseDensity = sectorFogDensity(dive.sector);
+    const density = blackout ? Math.max(baseDensity, 0.84 / blackout.sightRange) : baseDensity;
+    this.bgColor.setHex(fogHex);
+    this.fog.color.setHex(fogHex);
+    this.fog.density = lerp(this.fog.density, density, Math.max(0.12, damping));
+    this.hemi.intensity = blackout && !deepReveal ? 0.72 : 1.65;
     this.hemi.color.setHex(biome.ambientSkyHex);
     this.hemi.groundColor.setHex(biome.ambientGroundHex);
     this.trenchParts.rock.color.setHex(biome.rockHex);
     this.trenchParts.rock.emissive.setHex(biome.rockEmissiveHex);
-    this.trenchParts.wire.color.setHex(biome.wireHex);
-    this.trenchParts.wire.opacity = scan > 0.01 ? lerp(0, 0.16, scan) : 0;
+    this.trenchParts.wire.color.setHex(deepEchoActive ? CYAN : biome.wireHex);
+    this.trenchParts.wire.opacity = deepReveal ? 0.26 + 0.32 * scan : 0.16 * scan;
     this.trenchParts.floorMaterial.uniforms.uTime.value = t;
     this.trenchParts.floorMaterial.uniforms.uSectorMix.value = clamp(dive.player.x / 1000, 0, 2);
-    this.trenchParts.floorMaterial.uniforms.uFogColor.value.setHex(biome.fogHex);
+    this.trenchParts.floorMaterial.uniforms.uFogColor.value.setHex(fogHex);
     this.trenchParts.floorMaterial.uniforms.uFogDensity.value = this.fog.density;
     this.trenchParts.floorMaterial.uniforms.uSubPos.value.set(...toWorldPosition(dive.player));
-    this.trenchParts.floorMaterial.uniforms.uScanStrength.value = scan;
+    this.trenchParts.floorMaterial.uniforms.uScanStrength.value = deepReveal ? Math.max(0.5, scan) : scan;
     this.trenchParts.godRayMat.uniforms.uTime.value = t;
     for (let i = 0; i < this.trenchParts.magmaFissures.length; i += 1) {
       this.trenchParts.magmaFissures[i]!.material.opacity = 0.5 + 0.3 * Math.sin(t * 2.8 + i);
@@ -1012,7 +1030,6 @@ export class AbyssalScene {
     this.updatePhantom(dive.player, scare?.silhouetteProgress ?? null);
     this.updateSnow(dive.player, t);
 
-    const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
     if (progress !== null) {
       if (pingFired) this.pulse.position.copy(this.sub.root.position);
       this.pingEnd = dive.pingUntilMs;
@@ -1078,7 +1095,7 @@ export class AbyssalScene {
     reduced: boolean,
     brownoutFactor: number,
   ) {
-    const { root, hull, rotor, aura, exhaust, propBubbles, strobe, headlights, beamMat } = this.sub;
+    const { root, hull, rotor, aura, exhaust, propBubbles, strobe, headlights, headlamps, bowLight, beams, beamMat } = this.sub;
     root.position.set(...toWorldPosition(dive.player));
     hull.rotation.x = lerp(hull.rotation.x, reduced ? 0 : -dive.bankRad, damping);
     hull.rotation.y = lerp(hull.rotation.y, reduced ? 0 : -dive.headingRad * 0.45, damping);
@@ -1090,9 +1107,13 @@ export class AbyssalScene {
     exhaust.material.opacity = dive.boosting ? 0.51 + 0.1 * Math.sin(t * 23) : 0.1 + speed / 720;
     exhaust.scale.y = dive.boosting ? 1.55 : 0.7;
 
-    const headlightFactor = brownoutFactor * (dive.deadSilentActive ? 0.72 : 1);
+    const headlightFactor = dive.floodlightsOn ? brownoutFactor : 0;
     const scaledIntensity = headlightIntensity(BASE_HEADLIGHT_INTENSITY, headlightFactor);
-    for (const light of headlights) light.intensity = scaledIntensity;
+    for (const light of headlights) light.intensity = dive.floodlightsOn ? scaledIntensity : 0;
+    for (const lamp of headlamps) lamp.visible = dive.floodlightsOn;
+    for (const beam of beams) beam.visible = dive.floodlightsOn;
+    bowLight.intensity = dive.floodlightsOn ? 55 : 0;
+    strobe.visible = dive.floodlightsOn;
     beamMat.uniforms.uTime.value = t;
     beamMat.uniforms.uOpacity.value = 0.18 * clamp(headlightFactor, 0.15, 1);
     beamMat.uniforms.uColor.value.setHex(dive.silentBallastActive ? 0x52ffcf : 0x7efcf0);
@@ -1126,6 +1147,18 @@ export class AbyssalScene {
       root.rotation.y += turn * damping;
     }
     root.position.set(...toWorldPosition(p, 1.1 * Math.sin(t * 1.8)));
+    const sweep = p.searchlight;
+    this.searchlight.visible = Boolean(sweep);
+    if (sweep) {
+      const radius = sweep.range * Math.tan(sweep.halfAngleRad);
+      this.searchlight.position.set(p.x, sweep.altitude, p.y);
+      this.searchlight.rotation.y = -sweep.headingRad;
+      this.searchlight.scale.set(sweep.range, radius, radius);
+      const { uColor, uOpacity, uTime } = this.searchlight.material.uniforms;
+      uColor.value.setHex(sweep.contact === 'DETECTED' ? 0xff554d : 0xffc477);
+      uOpacity.value = sweep.contact === 'DETECTED' ? 0.88 : 0.68;
+      uTime.value = t;
+    }
     const hunt = p.state === 'HUNT';
     const investigate = p.state === 'INVESTIGATE_ECHO';
     const stunned = dive.leviathanStunMs > 0;

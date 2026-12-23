@@ -15,6 +15,7 @@ import {
   activeRoadAt, canyonBoundsAt, CANYON_END_X as BEACON_X, isInsideCanyon, resolveIslandCollision, roadFeatureY,
   sectorAt, type CanyonRoad,
 } from './canyonNetwork';
+import { blackoutView, blackoutZoneAt, CANYON_HAZARDS, type BlackoutView, type DiveHazards } from './diveHazards';
 import { centerY, spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
 
@@ -29,6 +30,7 @@ export interface DiveInput {
   boost?: boolean;
   fireTorpedo?: boolean;
   deployFlare?: boolean;
+  manualDecoy?: boolean;
   sensor: NormalizedSample;
   breathBpm?: number | null;
   breathFresh?: boolean;
@@ -65,7 +67,8 @@ export interface ExplosionEvent {
 }
 
 export interface DiveState extends Pick<BiometricWorldState,
-  'breathHoldArmed' | 'flatBreathMs' | 'deadSilentActive' | 'deadSilentUses' | 'calmMs' | 'deepEchoPings'> {
+  'breathHoldArmed' | 'flatBreathMs' | 'deadSilentActive' | 'deadSilentUses' | 'calmMs' | 'deepEchoPings'
+  | 'signalImpacts' | 'pulseAggroActive'> {
   nowMs: number;
   lastSampleMs: number | null;
   elapsedMs: number;
@@ -81,6 +84,9 @@ export interface DiveState extends Pick<BiometricWorldState,
   sector: Sector;
   activeRoad: CanyonRoad | null;
   predator: Predator;
+  hazards: DiveHazards;
+  blackout: BlackoutView | null;
+  floodlightsOn: boolean;
   oxygen: number;
   hull: number;
   maxHull: number;
@@ -241,7 +247,7 @@ export function spawnCanyonPredator(sector: Sector): Predator {
   return clampPredator(spawnPredator(sector));
 }
 
-export function createDive(nowMs = 0): DiveState {
+export function createDive(nowMs = 0, hazards = CANYON_HAZARDS): DiveState {
   const bio = createBiometricWorld();
   return {
     nowMs: Number.isFinite(nowMs) && nowMs >= 0 ? nowMs : 0,
@@ -259,6 +265,9 @@ export function createDive(nowMs = 0): DiveState {
     sector: 1,
     activeRoad: null,
     predator: spawnCanyonPredator(1),
+    hazards,
+    blackout: blackoutView(blackoutZoneAt(hazards, 0), false, false),
+    floodlightsOn: true,
     oxygen: 100,
     hull: MAX_HULL,
     maxHull: MAX_HULL,
@@ -293,6 +302,8 @@ export function createDive(nowMs = 0): DiveState {
     echo: null,
     pingUntilMs: 0,
     calmSync: bio.calmSync,
+    signalImpacts: bio.signalImpacts,
+    pulseAggroActive: bio.pulseAggroActive,
     breathHoldArmed: bio.breathHoldArmed,
     flatBreathMs: bio.flatBreathMs,
     deadSilentActive: bio.deadSilentActive,
@@ -333,13 +344,13 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const tickMs = nowMs - state.nowMs;
   if (error && !(error.code === 'SENSOR_STALE' && error.recoverable)) {
     return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false,
-      verticalVelocity: 0, pitchRad: 0,
+      verticalVelocity: 0, pitchRad: 0, floodlightsOn: true,
       breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false, status: 'SENSOR_ERROR', error };
   }
   if (error || tickMs > SENSOR_STALE_MS || nowMs - lastSampleMs > SENSOR_STALE_MS
       || (state.status === 'SENSOR_STALE' && !freshSample)) {
     return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false,
-      verticalVelocity: 0, pitchRad: 0,
+      verticalVelocity: 0, pitchRad: 0, floodlightsOn: true,
       breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false, status: 'SENSOR_STALE', error: error ?? state.error };
   }
   if (olderSample) return state;
@@ -357,10 +368,14 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const targetVx = steering ? (move.x / moveLength) * targetSpeed : 0;
   const targetVy = steering ? (move.y / moveLength) * targetSpeed : 0;
   const targetVz = (Number(Boolean(move.ascend)) - Number(Boolean(move.dive))) * VERTICAL_SPEED;
-  const newEcho = freshSample && sensor.whisperStarted ? { ...state.player } : null;
+  let speechDecoyFired = freshSample && sensor.whisperStarted;
+  let manualDecoyFired = Boolean(input.manualDecoy && !state.echo);
+  const newEcho = speechDecoyFired || manualDecoyFired ? { ...state.player } : null;
   let freshEcho = newEcho;
 
   let bio: BiometricWorldState = {
+    signalImpacts: state.signalImpacts,
+    pulseAggroActive: state.pulseAggroActive,
     calmSync: state.calmSync,
     breathHoldArmed: state.breathHoldArmed,
     flatBreathMs: state.flatBreathMs,
@@ -382,10 +397,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     lastGateUnlockMs: state.lastGateUnlockMs,
     lastCacheUnlockMs: state.lastCacheUnlockMs,
   };
-  let eyeShutterEdge = Boolean(input.eyeShutterFired);
+  let eyeShutterEdge = freshSample && Boolean(input.eyeShutterFired);
 
   let {
-    elapsedMs, player, velocity, verticalVelocity, pitchRad, headingRad, bankRad, sector, predator, oxygen, outcome,
+    elapsedMs, player, velocity, verticalVelocity, pitchRad, headingRad, bankRad, sector, predator, oxygen, outcome, floodlightsOn,
     hull, hullFlashUntilMs, mines, supplyBeacons, checkpoint, checkpointRetries, lastCheckpointMs, lastRespawnMs,
     torpedoes, torpedoAmmo, torpedoCooldownMs, torpedoNoiseUntilMs,
     flares, flareCharges, flareCooldownMs, explosions, leviathanStunMs,
@@ -545,13 +560,18 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       breathFresh: input.breathFresh && sensor.breathPenaltyEnabled,
       breathTrace: input.breathTrace,
       sensorMode: sensor.sensorMode,
-      talking: cabinNoise || sensor.whisperStarted,
+      talking: cabinNoise || speechDecoyFired,
+      speechDecoyFired,
+      manualDecoyFired,
+      inBlackout: Boolean(blackoutZoneAt(state.hazards, player.x)),
       boosting,
       noisy: elapsedMs < torpedoNoiseUntilMs || elapsedMs < bio.gateAlarmUntilMs
-        || Boolean(input.pingFired || eyeShutterEdge || input.deployFlare),
+        || Boolean(input.pingFired || eyeShutterEdge || input.deployFlare || manualDecoyFired),
       eyeShutterFired: eyeShutterEdge,
     });
     eyeShutterEdge = false;
+    speechDecoyFired = false;
+    manualDecoyFired = false;
     if (bio.cacheRewardGranted) {
       torpedoAmmo = Math.min(state.maxTorpedoes, torpedoAmmo + 1);
       flareCharges = Math.min(state.maxFlares, flareCharges + 1);
@@ -560,6 +580,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     const activeNoise = (elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0)
       + (elapsedMs < bio.gateAlarmUntilMs ? GATE_ALARM_NOISE_BONUS : 0);
     const deadSilent = bio.deadSilentActive && activeNoise === 0;
+    floodlightsOn = !deadSilent;
     const baseRing = (baseRingNoWeapon + activeNoise) * bio.ringMultiplier;
     ringR = deadSilent ? DEAD_SILENT_RING_M : Math.max(18, baseRing);
 
@@ -663,6 +684,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       }
     }
 
+    const lastSearchlightContact = predator.searchlight?.contact;
     predator = clampPredator(stepPredator(predator, {
       dtMs: crossedBoundary ? 0 : dtMs,
       elapsedMs,
@@ -673,7 +695,14 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       stunMs: leviathanStunMs,
       flare: nearestFlare,
       deadSilent,
+      deltaBpm,
+      searchlightEnabled: state.hazards.searchlightSectors.includes(sector),
+      playerLit: floodlightsOn,
+      playerMoving: Math.hypot(velocity.x, velocity.y, verticalVelocity) > 2,
     }), predator);
+    if (predator.searchlight?.contact === 'EVADED' && lastSearchlightContact !== 'EVADED') {
+      bio.signalImpacts = { ...bio.signalImpacts, BREATH: { kind: 'BREATH', effect: 'SEARCHLIGHT_EVADED', atMs: elapsedMs } };
+    }
     freshEcho = null;
     const bioRegen = !boosting && !deadSilent ? bio.oxygenRegenPerSec * dt : 0;
     const oxygenBurn = oxygenPerSecond * dt * (deadSilent ? DEAD_SILENT_O2_MULTIPLIER : 1);
@@ -698,7 +727,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       hullFlashUntilMs = elapsedMs + 1200;
     }
 
-    const passingBy = deadSilent && predator.state === 'INVESTIGATE_ECHO';
+    const passingBy = deadSilent && (predator.state === 'INVESTIGATE_ECHO' || predator.searchlight?.contact === 'EVADED');
     if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS)
         || (!passingBy && Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE)) {
       if (checkpoint && checkpointRetries > 0) {
@@ -709,6 +738,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         predator = spawnCanyonPredator(sector);
         velocity = { x: 0, y: 0 };
         verticalVelocity = pitchRad = headingRad = bankRad = 0;
+        floodlightsOn = true;
         hullFlashUntilMs = 0;
         torpedoes = [];
         flares = [];
@@ -739,6 +769,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const echo = respawned ? null : newEcho
     ? { ...newEcho, expiresMs: elapsedMs + ECHO_MS }
     : state.echo && elapsedMs < state.echo.expiresMs ? state.echo : null;
+  const pingUntilMs = respawned ? 0
+    : freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs;
   return {
     nowMs,
     lastSampleMs,
@@ -755,6 +787,9 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     sector,
     activeRoad: activeRoadAt(player.x, player.y),
     predator,
+    hazards: state.hazards,
+    blackout: blackoutView(blackoutZoneAt(state.hazards, player.x), bio.deepEchoUntilMs > elapsedMs, pingUntilMs > elapsedMs),
+    floodlightsOn,
     oxygen,
     hull,
     maxHull: state.maxHull,
@@ -790,9 +825,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     cabinNoise,
     respiratoryLockPaused: cabinNoise,
     echo,
-    pingUntilMs: respawned ? 0
-      : freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs,
+    pingUntilMs,
     calmSync: bio.calmSync,
+    signalImpacts: bio.signalImpacts,
+    pulseAggroActive: bio.pulseAggroActive,
     breathHoldArmed: bio.breathHoldArmed,
     flatBreathMs: bio.flatBreathMs,
     deadSilentActive: bio.deadSilentActive,

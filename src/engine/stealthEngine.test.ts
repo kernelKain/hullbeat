@@ -33,6 +33,35 @@ function input(nowMs: number, overrides: Partial<DiveInput> = {}): DiveInput {
 }
 
 describe('stealth engine', () => {
+  it('restricts passive sight in a blackout and gives eye-shutter a fuller reveal than keyboard sonar', () => {
+    const start = { ...createDive(), sector: 2 as const, player: { x: 1230, y: 90, z: 0 }, predator: spawnPredator(2) };
+    const dark = stepDive(start, input(50));
+    const manual = stepDive(dark, input(100, { pingFired: true }));
+    const eye = stepDive(dark, input(100, { pingFired: true, eyeShutterFired: true }));
+    expect(dark.blackout).toMatchObject({ reveal: 'NONE', sightRange: expect.any(Number) });
+    expect(manual.blackout?.reveal).toBe('SONAR');
+    expect(manual.blackout!.sightRange).toBeGreaterThan(dark.blackout!.sightRange);
+    expect(manual.signalImpacts.SHUTTER).toBeUndefined();
+    expect(eye.blackout?.reveal).toBe('DEEP_ECHO');
+    expect(eye.blackout!.sightRange).toBeGreaterThan(manual.blackout!.sightRange);
+    expect(eye.signalImpacts.SHUTTER?.effect).toBe('BLACKOUT_REVEALED');
+    let expired = eye;
+    for (let t = 150; t <= 6700; t += 50) expired = stepDive(expired, input(t));
+    expect(expired.blackout?.reveal).toBe('NONE');
+  });
+
+  it('uses the Dead Silent hold to cut floodlights and evade the sector two sweep', () => {
+    const start = { ...createDive(), sector: 2 as const, player: { x: 1100, y: 0, z: 0 },
+      predator: { ...spawnPredator(2), x: 1170, y: 0 }, breathHoldArmed: true, flatBreathMs: 2150 };
+    const lit = stepDive(start, input(50));
+    const silent = stepDive(start, input(50, { breathFresh: true, breathBpm: 12, breathTrace: [.5, .5, .5, .5, .5, .5] }));
+    expect(lit).toMatchObject({ floodlightsOn: true, predator: { searchlight: { contact: 'DETECTED' } } });
+    expect(silent).toMatchObject({
+      floodlightsOn: false, ringR: 10, outcome: null, predator: { searchlight: { contact: 'EVADED' } },
+      signalImpacts: { BREATH: { effect: 'SEARCHLIGHT_EVADED' } },
+    });
+  });
+
   it('accelerates in altitude independently, drags to a stop, and clamps at both depth limits', () => {
     const rising = stepDive(createDive(), input(150, { move: { x: 0, y: 0, ascend: true } }));
     expect(rising.player.z).toBeGreaterThan(0);
