@@ -15,14 +15,17 @@ import {
   activeRoadAt, canyonBoundsAt, CANYON_END_X as BEACON_X, isInsideCanyon, resolveIslandCollision, roadFeatureY,
   sectorAt, type CanyonRoad,
 } from './canyonNetwork';
-import { spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
+import { centerY, spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
 
 export { halfWidth, sectorAt } from './canyonNetwork';
 
+export interface DivePosition extends Point { z: number }
+export interface DiveMove extends Point { ascend?: boolean; dive?: boolean }
+
 export interface DiveInput {
   nowMs: number;
-  move: Point;
+  move: DiveMove;
   boost?: boolean;
   fireTorpedo?: boolean;
   deployFlare?: boolean;
@@ -36,20 +39,27 @@ export interface DiveInput {
   error?: SensorErrorEvent;
 }
 
-export interface SeaMine { id: string; x: number; y: number; radius: number; triggered: boolean }
-export interface OxygenVent { id: string; x: number; y: number; radius: number; collected: boolean }
-export interface ThermalPlume { id: string; x: number; y: number; radius: number }
-export interface SalvagePod { id: string; x: number; y: number; radius: number; collected: boolean }
+export interface SeaMine extends DivePosition { id: string; radius: number; triggered: boolean }
+export interface SupplyBeacon extends Point { id: string; radius: number; collected: boolean }
+export interface CheckpointBuoy extends DivePosition { id: string; radius: number }
+export interface DiveCheckpoint {
+  id: string;
+  player: DivePosition;
+  oxygen: number;
+  hull: number;
+  torpedoAmmo: number;
+  flareCharges: number;
+}
 export type PillarKind = 'SPIRE' | 'ARCH' | 'WRECK_HULL';
-export interface RockPillar { id: string; x: number; y: number; radius: number; kind: PillarKind }
-export interface CurrentZone { id: string; x: number; y: number; radius: number; pushY: number }
-export interface Torpedo { id: string; x: number; y: number; vx: number; vy: number; expiresMs: number }
+export interface RockPillar { id: string; x: number; y: number; radius: number; kind: PillarKind; z?: number }
+export interface Torpedo extends DivePosition { id: string; vx: number; vy: number; expiresMs: number }
 export interface Flare { id: string; x: number; y: number; expiresMs: number }
 export interface ExplosionEvent {
   id: string;
   kind: 'MINE_BLAST' | 'LEVIATHAN_HIT';
   x: number;
   y: number;
+  z: number;
   createdMs: number;
   expiresMs: number;
 }
@@ -61,12 +71,13 @@ export interface DiveState extends Pick<BiometricWorldState,
   elapsedMs: number;
   status: 'ACTIVE_DIVE' | 'SENSOR_STALE' | 'SENSOR_ERROR' | 'DEBRIEF';
   outcome: DiveOutcome | null;
-  player: Point;
+  player: DivePosition;
   velocity: Point;
+  verticalVelocity: number;
+  pitchRad: number;
   headingRad: number;
   bankRad: number;
   boosting: boolean;
-  inCurrent: boolean;
   sector: Sector;
   activeRoad: CanyonRoad | null;
   predator: Predator;
@@ -74,13 +85,14 @@ export interface DiveState extends Pick<BiometricWorldState,
   hull: number;
   maxHull: number;
   hullFlashUntilMs: number;
-  inThermalPlume: boolean;
   mines: SeaMine[];
-  oxygenVents: OxygenVent[];
-  thermalPlumes: ThermalPlume[];
-  salvagePods: SalvagePod[];
+  supplyBeacons: SupplyBeacon[];
+  checkpointBuoys: CheckpointBuoy[];
+  checkpoint: DiveCheckpoint | null;
+  checkpointRetries: number;
+  lastCheckpointMs: number;
+  lastRespawnMs: number;
   rockPillars: RockPillar[];
-  currents: CurrentZone[];
   torpedoes: Torpedo[];
   torpedoAmmo: number;
   maxTorpedoes: number;
@@ -95,9 +107,7 @@ export interface DiveState extends Pick<BiometricWorldState,
   destroyedMineIds: string[];
   minesDestroyed: number;
   leviathanHits: number;
-  salvageCollected: number;
-  lastPickupMs: number;
-  lastSalvageMs: number;
+  lastSupplyMs: number;
   lastExplosionMs: number;
   lastTorpedoMs: number;
   lastFlareMs: number;
@@ -105,7 +115,7 @@ export interface DiveState extends Pick<BiometricWorldState,
   breathStd: number | null;
   cabinNoise: boolean;
   respiratoryLockPaused: boolean;
-  echo: (Point & { expiresMs: number }) | null;
+  echo: (DivePosition & { expiresMs: number }) | null;
   pingUntilMs: number;
   calmSync: number;
   silentBallastActive: boolean;
@@ -123,6 +133,10 @@ export interface DiveState extends Pick<BiometricWorldState,
 }
 
 export const MOVE_PER_SECOND = 68;
+export const MIN_ALTITUDE = -16;
+export const MAX_ALTITUDE = 22;
+export const ARCH_ALTITUDE = 14;
+export const ARCH_HALF_HEIGHT = 6;
 export const BOOST_SPEED_MULTIPLIER = 1.62;
 export const TORPEDO_SPEED = 260;
 export const MAX_TORPEDOES = 3;
@@ -141,6 +155,8 @@ const ACCEL_RATE = 12;
 const DRAG_RATE = 6.5;
 const STOP_SPEED_EPS = 0.35;
 const PLAYER_RADIUS = 8;
+const PLAYER_VERTICAL_RADIUS = 3;
+const VERTICAL_SPEED = 14;
 const PREDATOR_RADIUS = 10;
 const CONTACT_DISTANCE = PLAYER_RADIUS + PREDATOR_RADIUS;
 const MAX_STEP_MS = 50;
@@ -150,27 +166,20 @@ const MAX_TRACE_AMPLITUDE = 1e6;
 const MAX_HULL = 3;
 export function createWorldFeatures(): {
   mines: SeaMine[];
-  oxygenVents: OxygenVent[];
-  thermalPlumes: ThermalPlume[];
-  salvagePods: SalvagePod[];
+  supplyBeacons: SupplyBeacon[];
+  checkpointBuoys: CheckpointBuoy[];
   rockPillars: RockPillar[];
-  currents: CurrentZone[];
 } {
   return {
     mines: ([
-      [520, 64, 18], [780, -67, 18],
-      [1280, 62, 18], [1560, -86, 18], [1820, -68, 18],
-      [2180, 58, 14], [2420, -86, 14], [2660, 58, 14], [2840, -62, 14],
-    ] as const).map(([x, offset, radius]) => ({ id: `mine-${x}`, x, y: roadFeatureY(x, offset, radius), radius, triggered: false })),
-    oxygenVents: ([
-      [640, -57], [1420, -55], [2080, -48], [2530, -49],
-    ] as const).map(([x, offset]) => ({ id: `vent-${x}`, x, y: roadFeatureY(x, offset, 18), radius: 18, collected: false })),
-    thermalPlumes: ([
-      [460, 30], [1340, 90], [1740, 28], [2360, -18],
-    ] as const).map(([x, offset]) => ({ id: `plume-${x}`, x, y: roadFeatureY(x, offset, 58), radius: 58 })),
-    salvagePods: ([
-      [700, 74], [1640, -72], [2480, 94],
-    ] as const).map(([x, offset]) => ({ id: `salvage-${x}`, x, y: roadFeatureY(x, offset, 18), radius: 18, collected: false })),
+      [520, 64, 18, -10], [780, -67, 18, 12],
+      [1280, 62, 18, -10], [1560, -86, 18, -10], [1820, -68, 18, 12],
+      [2180, 58, 14, -10], [2420, -86, 14, -10], [2660, 58, 14, 12], [2840, -62, 14, -10],
+    ] as const).map(([x, offset, radius, z]) => ({ id: `mine-${x}`, x, y: roadFeatureY(x, offset, radius), z, radius, triggered: false })),
+    supplyBeacons: ([
+      [640, -57], [690, 75], [1420, -62], [1560, 96], [2420, 94],
+    ] as const).map(([x, offset]) => ({ id: `supply-${x}`, x, y: roadFeatureY(x, offset, 18), radius: 18, collected: false })),
+    checkpointBuoys: [1050, 2090].map(x => ({ id: `checkpoint-${x}`, x, y: centerY(x), z: 0, radius: 26 })),
     rockPillars: ([
       [390, 54, 24, 'SPIRE'],
       [620, -64, 22, 'ARCH'],
@@ -182,12 +191,10 @@ export function createWorldFeatures(): {
       [2140, -59, 15, 'SPIRE'],
       [2460, 42, 19, 'ARCH'],
       [2780, 48, 16, 'SPIRE'],
-    ] as const).map(([x, offset, radius, kind]) => ({ id: `pillar-${x}`, x, y: roadFeatureY(x, offset, radius), radius, kind })),
-    currents: ([
-      [560, 58, 60, 26],
-      [1480, 54, 60, -26],
-      [2340, 34, 52, 24],
-    ] as const).map(([x, offset, radius, pushY]) => ({ id: `current-${x}`, x, y: roadFeatureY(x, offset, radius), radius, pushY })),
+    ] as const).map(([x, offset, radius, kind]) => ({
+      id: `pillar-${x}`, x, y: roadFeatureY(x, offset, radius), radius, kind,
+      ...(kind === 'ARCH' ? { z: ARCH_ALTITUDE } : {}),
+    })),
   };
 }
 
@@ -195,6 +202,11 @@ function touches(point: Point, feature: Point & { radius: number }, padding = 0)
   const dx = point.x - feature.x;
   const dy = point.y - feature.y;
   return dx * dx + dy * dy <= (feature.radius + padding) ** 2;
+}
+
+function touchesMine(point: DivePosition, mine: SeaMine, xyPad: number, zPad: number): boolean {
+  return ((point.x - mine.x) ** 2 + (point.y - mine.y) ** 2) / (mine.radius + xyPad) ** 2
+    + ((point.z - mine.z) / (mine.radius + zPad)) ** 2 <= 1;
 }
 
 function breathDeviation(trace: readonly number[]): number | null {
@@ -237,12 +249,13 @@ export function createDive(nowMs = 0): DiveState {
     elapsedMs: 0,
     status: 'ACTIVE_DIVE',
     outcome: null,
-    player: { x: 0, y: 0 },
+    player: { x: 0, y: 0, z: 0 },
     velocity: { x: 0, y: 0 },
+    verticalVelocity: 0,
+    pitchRad: 0,
     headingRad: 0,
     bankRad: 0,
     boosting: false,
-    inCurrent: false,
     sector: 1,
     activeRoad: null,
     predator: spawnCanyonPredator(1),
@@ -250,8 +263,11 @@ export function createDive(nowMs = 0): DiveState {
     hull: MAX_HULL,
     maxHull: MAX_HULL,
     hullFlashUntilMs: 0,
-    inThermalPlume: false,
     ...createWorldFeatures(),
+    checkpoint: null,
+    checkpointRetries: 1,
+    lastCheckpointMs: 0,
+    lastRespawnMs: 0,
     torpedoes: [],
     torpedoAmmo: MAX_TORPEDOES,
     maxTorpedoes: MAX_TORPEDOES,
@@ -266,9 +282,7 @@ export function createDive(nowMs = 0): DiveState {
     destroyedMineIds: [],
     minesDestroyed: 0,
     leviathanHits: 0,
-    salvageCollected: 0,
-    lastPickupMs: 0,
-    lastSalvageMs: 0,
+    lastSupplyMs: 0,
     lastExplosionMs: 0,
     lastTorpedoMs: 0,
     lastFlareMs: 0,
@@ -319,11 +333,13 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const tickMs = nowMs - state.nowMs;
   if (error && !(error.code === 'SENSOR_STALE' && error.recoverable)) {
     return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false,
+      verticalVelocity: 0, pitchRad: 0,
       breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false, status: 'SENSOR_ERROR', error };
   }
   if (error || tickMs > SENSOR_STALE_MS || nowMs - lastSampleMs > SENSOR_STALE_MS
       || (state.status === 'SENSOR_STALE' && !freshSample)) {
     return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false,
+      verticalVelocity: 0, pitchRad: 0,
       breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false, status: 'SENSOR_STALE', error: error ?? state.error };
   }
   if (olderSample) return state;
@@ -340,7 +356,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const targetSpeed = MOVE_PER_SECOND * (boosting ? BOOST_SPEED_MULTIPLIER : 1);
   const targetVx = steering ? (move.x / moveLength) * targetSpeed : 0;
   const targetVy = steering ? (move.y / moveLength) * targetSpeed : 0;
-  const newEcho = freshSample && sensor.whisperStarted ? { x: state.player.x, y: state.player.y } : null;
+  const targetVz = (Number(Boolean(move.ascend)) - Number(Boolean(move.dive))) * VERTICAL_SPEED;
+  const newEcho = freshSample && sensor.whisperStarted ? { ...state.player } : null;
   let freshEcho = newEcho;
 
   let bio: BiometricWorldState = {
@@ -356,7 +373,6 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     depthTrim: state.depthTrim,
     oxygenRegenPerSec: state.silentBallastActive ? 2.2 : 0,
     ringMultiplier: state.silentBallastActive ? 0.65 : 1,
-    currentResistance: state.silentBallastActive ? 0.25 : 1,
     listeningGates: state.listeningGates,
     activeGateId: state.activeGateId,
     resonanceCaches: state.resonanceCaches,
@@ -369,12 +385,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   let eyeShutterEdge = Boolean(input.eyeShutterFired);
 
   let {
-    elapsedMs, player, velocity, headingRad, bankRad, inCurrent, sector, predator, oxygen, outcome,
-    hull, hullFlashUntilMs, inThermalPlume, mines, oxygenVents, salvagePods,
+    elapsedMs, player, velocity, verticalVelocity, pitchRad, headingRad, bankRad, sector, predator, oxygen, outcome,
+    hull, hullFlashUntilMs, mines, supplyBeacons, checkpoint, checkpointRetries, lastCheckpointMs, lastRespawnMs,
     torpedoes, torpedoAmmo, torpedoCooldownMs, torpedoNoiseUntilMs,
     flares, flareCharges, flareCooldownMs, explosions, leviathanStunMs,
-    destroyedMineIds, minesDestroyed, leviathanHits, salvageCollected,
-    lastPickupMs, lastSalvageMs, lastExplosionMs, lastTorpedoMs, lastFlareMs,
+    destroyedMineIds, minesDestroyed, leviathanHits,
+    lastSupplyMs, lastExplosionMs, lastTorpedoMs, lastFlareMs,
   } = state;
 
   velocity = { x: velocity.x, y: velocity.y };
@@ -396,6 +412,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       id: `torp-${elapsedMs}-${torpedoAmmo}`,
       x: Math.max(0, Math.min(BEACON_X, player.x + aimX * 14)),
       y: player.y + aimY * 14,
+      z: player.z,
       vx: aimX * TORPEDO_SPEED,
       vy: aimY * TORPEDO_SPEED,
       expiresMs: elapsedMs + TORPEDO_LIFETIME_MS,
@@ -440,21 +457,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       }
     }
 
-    let currentPushY = 0;
-    inCurrent = false;
-    for (const cur of state.currents) {
-      if (touches(player, cur)) {
-        inCurrent = true;
-        currentPushY += cur.pushY * bio.currentResistance;
-      }
-    }
-
     if (dt > 0) {
       const rate = steering ? ACCEL_RATE : DRAG_RATE;
       const blend = 1 - Math.exp(-rate * dt);
       let vx = velocity.x + (targetVx - velocity.x) * blend;
-      let vy = velocity.y + ((targetVy + currentPushY) - velocity.y) * blend;
-      if (!steering && !inCurrent && Math.hypot(vx, vy) < STOP_SPEED_EPS) {
+      let vy = velocity.y + (targetVy - velocity.y) * blend;
+      if (!steering && Math.hypot(vx, vy) < STOP_SPEED_EPS) {
         vx = 0;
         vy = 0;
       }
@@ -466,24 +474,51 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       const orientBlend = 1 - Math.exp(-8 * dt);
       headingRad += (targetHeading - headingRad) * orientBlend;
       bankRad += (targetBank - bankRad) * orientBlend;
+      const verticalBlend = 1 - Math.exp(-(targetVz === 0 ? DRAG_RATE : 8) * dt);
+      verticalVelocity += (targetVz - verticalVelocity) * verticalBlend;
+      if (targetVz === 0 && Math.abs(verticalVelocity) < STOP_SPEED_EPS) verticalVelocity = 0;
     }
 
-    const prevX = player.x;
+    const rawZ = player.z + verticalVelocity * dt;
+    let nextZ = Math.max(MIN_ALTITUDE, Math.min(MAX_ALTITUDE, rawZ));
+    if (nextZ !== rawZ) verticalVelocity = 0;
     let nextX = Math.max(0, Math.min(BEACON_X, player.x + velocity.x * dt));
+    let nextY = player.y + velocity.y * dt;
     for (const gate of bio.listeningGates) {
-      if (!gate.unlocked && prevX <= gate.x - GATE_BLOCK_OFFSET && nextX > gate.x - GATE_BLOCK_OFFSET) {
-        nextX = gate.x - GATE_BLOCK_OFFSET;
+      const entry = gate.x - GATE_BLOCK_OFFSET;
+      const exit = gate.x + GATE_BLOCK_OFFSET;
+      const dz = nextZ - gate.apertureZ;
+      const dy = nextY - gate.apertureY;
+      const clearance = gate.apertureRadius - PLAYER_VERTICAL_RADIUS;
+      const radial = Math.hypot(dy, dz);
+      if (gate.unlocked && radial <= clearance) continue;
+      if (player.x <= entry && nextX > entry) {
+        nextX = entry;
         velocity = { x: 0, y: velocity.y };
+      } else if (player.x >= exit && nextX < exit) {
+        nextX = exit;
+        velocity = { x: 0, y: velocity.y };
+      } else if (gate.unlocked && player.x > entry && player.x < exit && nextX > entry && nextX < exit) {
+        nextY = gate.apertureY + dy * clearance / radial;
+        nextZ = gate.apertureZ + dz * clearance / radial;
       }
     }
-    let nextY = player.y + velocity.y * dt;
     for (const pillar of state.rockPillars) {
-      if (pillar.kind === 'ARCH') continue;
       const dx = nextX - pillar.x;
       const dy = nextY - pillar.y;
       const minDist = pillar.radius + PLAYER_RADIUS;
       const dist = Math.hypot(dx, dy);
       if (dist < minDist) {
+        if (pillar.kind === 'ARCH') {
+          const altitude = pillar.z ?? ARCH_ALTITUDE;
+          const clearance = ARCH_HALF_HEIGHT + PLAYER_VERTICAL_RADIUS;
+          if (Math.abs(nextZ - altitude) >= clearance) continue;
+          if (Math.hypot(player.x - pillar.x, player.y - pillar.y) < minDist && Math.abs(player.z - altitude) >= clearance) {
+            nextZ = altitude + Math.sign(player.z - altitude) * clearance;
+            verticalVelocity = 0;
+            continue;
+          }
+        }
         const nx = dist > 0.001 ? dx / dist : -1;
         const ny = dist > 0.001 ? dy / dist : 0;
         nextX = Math.max(0, Math.min(BEACON_X, pillar.x + nx * minDist));
@@ -494,7 +529,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         }
       }
     }
-    ({ player, velocity } = resolveIslandCollision({ x: nextX, y: nextY }, velocity, PLAYER_RADIUS, player));
+    const horizontal = resolveIslandCollision({ x: nextX, y: nextY }, velocity, PLAYER_RADIUS, player);
+    player = { ...horizontal.player, z: nextZ };
+    velocity = horizontal.velocity;
+    pitchRad += (0.28 * verticalVelocity / VERTICAL_SPEED - pitchRad) * (1 - Math.exp(-8 * dt));
 
     bio = stepBiometricGameplay(bio, {
       dtMs,
@@ -523,8 +561,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       + (elapsedMs < bio.gateAlarmUntilMs ? GATE_ALARM_NOISE_BONUS : 0);
     const deadSilent = bio.deadSilentActive && activeNoise === 0;
     const baseRing = (baseRingNoWeapon + activeNoise) * bio.ringMultiplier;
-    inThermalPlume = state.thermalPlumes.some((plume) => touches(player, plume));
-    ringR = deadSilent ? DEAD_SILENT_RING_M : inThermalPlume ? Math.max(18, baseRing * 0.5) : Math.max(18, baseRing);
+    ringR = deadSilent ? DEAD_SILENT_RING_M : Math.max(18, baseRing);
 
     const nextSector = sectorAt(player.x);
     const crossedBoundary = nextSector !== sector;
@@ -558,7 +595,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         for (let i = 0; i < mines.length; i += 1) {
           const mine = mines[i]!;
           if (mine.triggered) continue;
-          if (Math.hypot(nx - mine.x, ny - mine.y) <= mine.radius + 8) {
+          if (touchesMine({ x: nx, y: ny, z: torp.z }, mine, 8, 8)) {
             if (mines === state.mines) mines = [...mines];
             mines[i] = { ...mine, triggered: true };
             destroyedMineIds = [...destroyedMineIds, mine.id];
@@ -568,6 +605,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
               kind: 'MINE_BLAST',
               x: mine.x,
               y: mine.y,
+              z: mine.z,
               createdMs: elapsedMs,
               expiresMs: elapsedMs + EXPLOSION_DURATION_MS,
             }];
@@ -578,7 +616,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         }
         if (consumed) continue;
 
-        if (Math.hypot(nx - predator.x, ny - predator.y) <= PREDATOR_RADIUS + 14) {
+        if (Math.hypot(nx - predator.x, ny - predator.y, torp.z) <= PREDATOR_RADIUS + 14) {
           const pushDx = predator.x - player.x;
           const pushDy = predator.y - player.y;
           const pushLen = Math.hypot(pushDx, pushDy) || 1;
@@ -600,6 +638,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
             kind: 'LEVIATHAN_HIT',
             x: nx,
             y: ny,
+            z: torp.z,
             createdMs: elapsedMs,
             expiresMs: elapsedMs + EXPLOSION_DURATION_MS,
           }];
@@ -640,27 +679,19 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     const oxygenBurn = oxygenPerSecond * dt * (deadSilent ? DEAD_SILENT_O2_MULTIPLIER : 1);
     oxygen = Math.min(100, Math.max(0, oxygen - oxygenBurn + bioRegen));
 
-    for (let i = 0; i < oxygenVents.length; i += 1) {
-      const vent = oxygenVents[i]!;
-      if (vent.collected || !touches(player, vent, PLAYER_RADIUS)) continue;
-      if (oxygenVents === state.oxygenVents) oxygenVents = [...oxygenVents];
-      oxygenVents[i] = { ...vent, collected: true };
-      oxygen = Math.min(100, oxygen + 25);
-      lastPickupMs = elapsedMs;
-    }
-    for (let i = 0; i < salvagePods.length; i += 1) {
-      const pod = salvagePods[i]!;
-      if (pod.collected || !touches(player, pod, PLAYER_RADIUS)) continue;
-      if (salvagePods === state.salvagePods) salvagePods = [...salvagePods];
-      salvagePods[i] = { ...pod, collected: true };
+    for (let i = 0; i < supplyBeacons.length; i += 1) {
+      const beacon = supplyBeacons[i]!;
+      if (beacon.collected || !touches(player, beacon, PLAYER_RADIUS)) continue;
+      if (supplyBeacons === state.supplyBeacons) supplyBeacons = [...supplyBeacons];
+      supplyBeacons[i] = { ...beacon, collected: true };
+      oxygen = Math.min(100, oxygen + 30);
       hull = Math.min(state.maxHull, hull + 1);
       torpedoAmmo = Math.min(state.maxTorpedoes, torpedoAmmo + 1);
-      salvageCollected += 1;
-      lastSalvageMs = elapsedMs;
+      lastSupplyMs = elapsedMs;
     }
     for (let i = 0; i < mines.length; i += 1) {
       const mine = mines[i]!;
-      if (mine.triggered || !touches(player, mine, PLAYER_RADIUS)) continue;
+      if (mine.triggered || !touchesMine(player, mine, PLAYER_RADIUS, PLAYER_VERTICAL_RADIUS)) continue;
       if (mines === state.mines) mines = [...mines];
       mines[i] = { ...mine, triggered: true };
       hull = Math.max(0, hull - 1);
@@ -670,16 +701,42 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     const passingBy = deadSilent && predator.state === 'INVESTIGATE_ECHO';
     if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS)
         || (!passingBy && Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE)) {
+      if (checkpoint && checkpointRetries > 0) {
+        ({ player, oxygen, hull, torpedoAmmo, flareCharges } = checkpoint);
+        checkpointRetries -= 1;
+        lastRespawnMs = elapsedMs;
+        sector = sectorAt(player.x);
+        predator = spawnCanyonPredator(sector);
+        velocity = { x: 0, y: 0 };
+        verticalVelocity = pitchRad = headingRad = bankRad = 0;
+        hullFlashUntilMs = 0;
+        torpedoes = [];
+        flares = [];
+        explosions = [];
+        torpedoCooldownMs = torpedoNoiseUntilMs = leviathanStunMs = 0;
+        flareCooldownMs = flareCharges < state.maxFlares ? FLARE_RECHARGE_MS : 0;
+        bio = { ...bio, activeGateId: null, breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false,
+          gateAlarmUntilMs: 0, deepEchoUntilMs: 0 };
+        ringR = Math.max(18, baseRingNoWeapon * bio.ringMultiplier);
+        break;
+      }
       hull = 0;
       outcome = 'HULL_BREACH';
     } else if (oxygen <= 0) {
       outcome = 'O2_DEPLETED';
     } else if (player.x >= BEACON_X) {
       outcome = 'EXTRACTED';
+    } else {
+      for (const buoy of state.checkpointBuoys) {
+        if (buoy.x <= (checkpoint?.player.x ?? -Infinity) || !touches(player, buoy, PLAYER_RADIUS)) continue;
+        checkpoint = { id: buoy.id, player: { x: buoy.x, y: buoy.y, z: buoy.z }, oxygen, hull, torpedoAmmo, flareCharges };
+        lastCheckpointMs = elapsedMs;
+      }
     }
   } while (remainingMs > 0 && outcome === null);
 
-  const echo = newEcho
+  const respawned = lastRespawnMs > state.lastRespawnMs;
+  const echo = respawned ? null : newEcho
     ? { ...newEcho, expiresMs: elapsedMs + ECHO_MS }
     : state.echo && elapsedMs < state.echo.expiresMs ? state.echo : null;
   return {
@@ -690,10 +747,11 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     outcome,
     player,
     velocity,
+    verticalVelocity,
+    pitchRad,
     headingRad,
     bankRad,
-    boosting,
-    inCurrent,
+    boosting: !respawned && boosting,
     sector,
     activeRoad: activeRoadAt(player.x, player.y),
     predator,
@@ -701,13 +759,14 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     hull,
     maxHull: state.maxHull,
     hullFlashUntilMs,
-    inThermalPlume,
     mines,
-    oxygenVents,
-    thermalPlumes: state.thermalPlumes,
-    salvagePods,
+    supplyBeacons,
+    checkpointBuoys: state.checkpointBuoys,
+    checkpoint,
+    checkpointRetries,
+    lastCheckpointMs,
+    lastRespawnMs,
     rockPillars: state.rockPillars,
-    currents: state.currents,
     torpedoes,
     torpedoAmmo,
     maxTorpedoes: state.maxTorpedoes,
@@ -722,9 +781,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     destroyedMineIds,
     minesDestroyed,
     leviathanHits,
-    salvageCollected,
-    lastPickupMs,
-    lastSalvageMs,
+    lastSupplyMs,
     lastExplosionMs,
     lastTorpedoMs,
     lastFlareMs,
@@ -733,7 +790,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     cabinNoise,
     respiratoryLockPaused: cabinNoise,
     echo,
-    pingUntilMs: freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs,
+    pingUntilMs: respawned ? 0
+      : freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs,
     calmSync: bio.calmSync,
     breathHoldArmed: bio.breathHoldArmed,
     flatBreathMs: bio.flatBreathMs,

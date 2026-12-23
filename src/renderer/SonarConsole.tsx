@@ -7,6 +7,7 @@ import { DEAD_SILENT_CHARGE_MS, DEAD_SILENT_WINDOW_MS } from '../engine/biometri
 import type { Point } from '../engine/predatorAi';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
+import { MAX_ALTITUDE, MIN_ALTITUDE } from '../engine/stealthEngine';
 import type { DiveSessionLog, SensorErrorEvent } from '../shared/contracts';
 import { diveCallouts, VOICE_LINES, type VoiceId } from './audioAssets';
 import { previewCssFilter, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
@@ -30,12 +31,10 @@ const PROFILES: ReadonlyArray<readonly [Profile, string]> = [
   ['steady', 'Steady'], ['stress', 'High pulse'], ['degraded', 'Chest obscured'], ['stale', 'Signal lost'],
 ];
 const MOTION_KEYS: Readonly<Partial<Record<string, SteerKey>>> = {
-  KeyW: 'W', KeyA: 'A', KeyS: 'S', KeyD: 'D', ArrowUp: 'W', ArrowLeft: 'A', ArrowDown: 'S', ArrowRight: 'D',
+  KeyW: 'W', KeyA: 'A', KeyS: 'S', KeyD: 'D', ArrowLeft: 'A', ArrowRight: 'D',
+  ArrowUp: 'R', KeyR: 'R', ArrowDown: 'C', KeyC: 'C',
 };
-const SONAR_AXES: Readonly<Record<SteerKey, Point>> = {
-  W: { x: 0, y: -1 }, A: { x: -1, y: 0 }, S: { x: 0, y: 1 }, D: { x: 1, y: 0 },
-};
-const CHASE_AXES: Readonly<Record<SteerKey, Point>> = {
+const PILOT_AXES: Readonly<Partial<Record<SteerKey, Point>>> = {
   W: { x: 1, y: 0 }, A: { x: 0, y: -1 }, S: { x: -1, y: 0 }, D: { x: 0, y: 1 },
 };
 const PROGRESS_STEPS = ['Steering', 'Sonar', 'Decoy', 'Extraction'];
@@ -619,14 +618,16 @@ function ConsoleSession({
       let y = 0;
       const held = new Set([...keys.current.values(), ...touches.current.values()]);
       if (tap.current && time < tap.current.until) held.add(tap.current.key);
-      const axes = scene3d.current ? CHASE_AXES : SONAR_AXES;
       for (const direction of held) {
-        x += axes[direction].x;
-        y += axes[direction].y;
+        const axis = PILOT_AXES[direction];
+        if (!axis) continue;
+        x += axis.x;
+        y += axis.y;
       }
       const elapsed = previousTime === null ? 0 : time - previousTime;
       previousTime = time;
-      const next = simulation.current.tick(live ? elapsed : Math.min(100, elapsed), { x, y }, shiftHeld.current);
+      const next = simulation.current.tick(live ? elapsed : Math.min(100, elapsed),
+        { x, y, ascend: held.has('R'), dive: held.has('C') }, shiftHeld.current);
       latest.current = next;
       if (next !== before || elapsed === 0) recorder.current.record(next);
       const predatorDist = Math.hypot(next.dive.player.x - next.dive.predator.x, next.dive.player.y - next.dive.predator.y);
@@ -646,13 +647,12 @@ function ConsoleSession({
       if (deepPing || next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing(deepPing);
       if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
       if (next.dive.hull < before.dive.hull) sound.triggerHullImpact();
-      if (next.dive.lastPickupMs > before.dive.lastPickupMs) sound.triggerOxygenPickup();
+      if (next.dive.lastSupplyMs > before.dive.lastSupplyMs) sound.playSalvagePickup();
       if (next.dive.lastTorpedoMs > before.dive.lastTorpedoMs) sound.playTorpedoLaunch();
       if (next.dive.lastFlareMs > before.dive.lastFlareMs) sound.playFlareDeploy();
       if (next.dive.lastExplosionMs > before.dive.lastExplosionMs) {
         sound.playExplosion(next.dive.leviathanHits > before.dive.leviathanHits ? 1.35 : 1);
       }
-      if (next.dive.lastSalvageMs > before.dive.lastSalvageMs) sound.playSalvagePickup();
       if (next.dive.lastCacheUnlockMs > before.dive.lastCacheUnlockMs) sound.playCacheUnlock();
       const terminal = before.dive.outcome === null && next.dive.outcome !== null;
       if (radioSession !== simulation.current) {
@@ -753,14 +753,18 @@ function ConsoleSession({
   const isReduced = reduced || systemReduced;
   const stress = Math.max(dive.predator.state === 'HUNT' ? 0.62 : 0, Math.min(0.85, ((view.deltaBpm ?? 0) - 10) / 25));
   const mineFlash = Math.min(1, Math.max(0, (dive.hullFlashUntilMs - dive.elapsedMs) / 1200));
-  const pickupAge = dive.elapsedMs - dive.lastPickupMs;
-  const pickup = dive.lastPickupMs > 0 && pickupAge < 1400;
-  const salvageAge = dive.elapsedMs - dive.lastSalvageMs;
-  const salvage = dive.lastSalvageMs > 0 && salvageAge < 1800;
+  const supplyAge = dive.elapsedMs - dive.lastSupplyMs;
+  const supply = dive.lastSupplyMs > 0 && supplyAge < 2300;
+  const checkpointSaved = dive.lastCheckpointMs > 0 && dive.elapsedMs - dive.lastCheckpointMs < 2600;
+  const checkpointRespawn = dive.lastRespawnMs > 0 && dive.elapsedMs - dive.lastRespawnMs < 2800;
   const cacheAge = dive.elapsedMs - dive.lastCacheUnlockMs;
   const cacheUnlocked = dive.lastCacheUnlockMs > 0 && cacheAge < 2200;
   const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
-  const approachingGate = dive.listeningGates.find((g) => !g.unlocked && g.x - dive.player.x > -18 && g.x - dive.player.x <= 240) ?? null;
+  const approachingGate = dive.listeningGates.find((g) => g.x - dive.player.x > -24 && g.x - dive.player.x <= 240);
+  const gateProgress = approachingGate ? Math.max(approachingGate.syncProgress, approachingGate.bypassProgress) : 0;
+  const gateStage = approachingGate?.unlocked ? 'open' : gateProgress > 0 ? 'sync' : 'lock';
+  const altitude = Math.round(dive.player.z);
+  const altitudeLabel = `${altitude > 0 ? '+' : ''}${altitude} m`;
   const junction = junctionReadout(dive);
   const calmPct = Math.round(dive.calmSync * 100);
   const breathArrow = dive.breathPhase === 'INHALE' ? '▲ INHALE' : dive.breathPhase === 'EXHALE' ? '▼ EXHALE' : '• STEADY';
@@ -880,7 +884,7 @@ function ConsoleSession({
           <div className="hb-vignette-stress" style={{ opacity: stress }} aria-hidden="true" />
           <div className="hb-vignette-hit" style={{ opacity: mineFlash }} aria-hidden="true" />
           <div className="hb-vignette-alert" style={{ opacity: isReduced ? 0 : scareUi.redAlertAlpha }} aria-hidden="true" />
-          <div className="hb-vignette-pickup" style={{ opacity: pickup ? 1 - pickupAge / 1400 : 0 }} aria-hidden="true" />
+          <div className="hb-vignette-pickup" style={{ opacity: supply ? Math.max(0, 1 - supplyAge / 1400) : 0 }} aria-hidden="true" />
           <div className="hb-chart-heading">
             <span>SECTOR 0{dive.sector} / 03</span>
             <h2>{title}</h2>
@@ -889,6 +893,15 @@ function ConsoleSession({
           <div className="hb-clock" title="Elapsed dive time"><Clock3 size={15} aria-hidden="true" />{timer(dive.elapsedMs)}</div>
           {use3D && <button type="button" className="hb-camera-pill" aria-label={`Switch to ${cameraMode === 'chase' ? 'cockpit' : 'third-person'} camera`}
             onClick={toggleCamera}><Video size={13} aria-hidden="true" />{cameraMode === 'chase' ? '3RD PERSON [V]' : 'COCKPIT [V]'}</button>}
+          <div className="hb-altimeter" role="meter" aria-label="Vertical Depth Altimeter"
+            aria-valuemin={MIN_ALTITUDE} aria-valuemax={MAX_ALTITUDE} aria-valuenow={altitude}
+            aria-valuetext={`${altitudeLabel} relative to trim`} title="Ascend ↑ / R · Dive ↓ / C">
+            <span>ALT</span>
+            <div className="hb-altimeter-scale" aria-hidden="true">
+              <i style={{ bottom: `${100 * (dive.player.z - MIN_ALTITUDE) / (MAX_ALTITUDE - MIN_ALTITUDE)}%` }} />
+            </div>
+            <strong>{altitudeLabel}</strong>
+          </div>
           <div className="hb-junction" aria-label="Junction compass">
             <div className="hb-junction-meta">
               <strong>{junction.fork ? (junction.fork.distance ? `JUNCTION · ${junction.fork.distance}m` : 'JUNCTION · IN FORK') : 'NAVIGATION'}</strong>
@@ -922,30 +935,30 @@ function ConsoleSession({
             <div className="hb-viewport-status" aria-live="polite">
               {scareUi.banner && !status && <span className="hb-scare-pill">{scareUi.banner}</span>}
               {dive.boosting && !status && <span>FLANK BOOST</span>}
-              {dive.inThermalPlume && !status && <span className="hb-thermal-pill">THERMAL MASK · -50% NOISE</span>}
               {dive.leviathanStunMs > 0 && !status && <span className="hb-salvage-pill">LEVIATHAN STUNNED</span>}
-              {pickup && <span className="hb-pickup-pill">+25% O₂</span>}
-              {salvage && <span className="hb-salvage-pill">SALVAGE · +1 HULL · +1 TORP</span>}
+              {supply && <span className="hb-pickup-pill">SUPPLY &amp; O₂ · +30% O₂ · +1 HULL · +1 TORP</span>}
+              {checkpointRespawn ? <span className="hb-checkpoint-pill">CHECKPOINT RESTORED · NO RETRIES LEFT</span>
+                : checkpointSaved && <span className="hb-checkpoint-pill">CHECKPOINT SAVED · {dive.checkpointRetries} RETRY</span>}
               {cacheUnlocked && <span className="hb-cache-pill">VOICE CACHE UNLOCKED · +1 TORP · +1 FLARE</span>}
               {dive.gateAlarmUntilMs > dive.elapsedMs && !status && <span className="hb-scare-pill">GATE ALARM BREACH · +180m NOISE</span>}
-              {dive.inCurrent && !status && <span className="hb-current-pill">{dive.silentBallastActive ? 'CROSS-CURRENT · BALLAST -75% DRIFT' : 'HYDROTHERMAL CROSS-CURRENT'}</span>}
             </div>
             {radioCue && !outcome && !status && <div className="hb-radio-caption" role="status">
               <strong>HB–02 RADIO</strong><span>{VOICE_LINES[radioCue]}</span>
             </div>}
-            {approachingGate && !status && (
-              <div className="hb-gate-hud" role="status" aria-live="polite">
-                <div className="hb-gate-hud-head">
-                  <strong>ABYSSAL LISTENING GATE · {Math.max(0, Math.round(approachingGate.x - dive.player.x))}m</strong>
-                  <span>{Math.round(approachingGate.syncProgress * 100)}% SYNC</span>
-                </div>
-                <div className="hb-gate-bar">
-                  <i style={{ width: `${Math.round(approachingGate.syncProgress * 100)}%` }} data-stage={approachingGate.syncProgress > 0.35 ? 'sync' : 'lock'} />
-                </div>
-                <p>Hold calm pulse (Δ≤+6) or steady breath 2.5s to open silently — or push to force-ram.</p>
-              </div>
-            )}
           </div>
+          {approachingGate && !status && (
+            <aside className="hb-gate-hud" data-stage={gateStage} aria-label="Bio-Lock Iris">
+              <div className="hb-gate-hud-head">
+                <strong>BIO-LOCK IRIS · {Math.max(0, Math.round(approachingGate.x - dive.player.x))}m</strong>
+                <span role="status">{gateStage === 'open' ? 'OPEN' : gateStage === 'sync' ? 'SYNCING' : 'LOCKED'}</span>
+              </div>
+              <div className="hb-gate-bar" aria-hidden="true">
+                <i style={{ width: `${gateStage === 'open' ? 100 : Math.round(gateProgress * 100)}%` }} />
+              </div>
+              <p>{gateStage === 'open' ? 'Align with the glowing central aperture and throttle through.'
+                : 'CALM BREATH (2.5s) OR HOLD BREATH TO OPEN — OR RAM [ALARM]'}</p>
+            </aside>
+          )}
           {!status && (
             <div className="hb-biosync-strip" aria-label="Presage biometric gameplay status">
               <span className="hb-bio-chip" data-active={dive.deadSilentActive || dive.silentBallastActive}
@@ -1038,7 +1051,9 @@ function ConsoleSession({
           <section aria-labelledby="hb-manual-controls">
             <h3 id="hb-manual-controls">Controls</h3>
             <dl>
-              <dt>WASD / Arrows</dt><dd>Steer with momentum &amp; drag. In 3D, W/↑ drives forward.</dd>
+              <dt>W / S</dt><dd>Forward and reverse throttle with momentum and drag.</dd>
+              <dt>A / D or ← / →</dt><dd>Steer left or right.</dd>
+              <dt>↑ / ↓ or R / C</dt><dd>Ascend or dive between −16 m and +22 m. Check the vertical altimeter.</dd>
               <dt>SHIFT</dt><dd>Flank Boost. Faster velocity and FOV warp at higher noise &amp; O₂ cost.</dd>
               <dt>E / Left Click</dt><dd>Acoustic Torpedo (3 max). Demolishes mines or stuns the Leviathan for 7s; triggers a +160 m noise burst.</dd>
               <dt>Q</dt><dd>Countermeasure Flare (2 charges, 14s recharge). Blinds and diverts a hunting Leviathan for 6s.</dd>
@@ -1051,19 +1066,17 @@ function ConsoleSession({
           <section aria-labelledby="hb-manual-world">
             <h3 id="hb-manual-world">Hazards &amp; pickups</h3>
             <dl>
-              <dt>Tethered sea mines</dt><dd>Cost one hull plate on contact. Spot with sonar or demolish with a torpedo.</dd>
-              <dt>Golden Salvage Pods</dt><dd>Restore +1 hull plate and +1 acoustic torpedo once per pod.</dd>
-              <dt>Cyan O₂ vents</dt><dd>Refill up to 25% of the tank once when you pass through.</dd>
-              <dt>Amber thermal plumes</dt><dd>Cut the acoustic ring by 50%, down to a minimum of 18 m.</dd>
-              <dt>Abyssal Listening Gates</dt><dd>3 hydrophone barriers block the canyon. Hold calm pulse (Δ≤+6) or steady breath for 2.5s to open silently, or ram through with an alarm burst.</dd>
-              <dt>Voice Resonance Caches</dt><dd>3 floating violet crystal vaults that unlock when you speak/whisper aloud within 110 m, granting +1 Torpedo &amp; +1 Flare.</dd>
-              <dt>Hydrothermal Cross-Currents</dt><dd>Lateral canyon streams push your sub off-course unless counter-steered or dampened 75% by Silent Ballast.</dd>
+              <dt>Depth-layered mines and arches</dt><dd>Ascend over seabed mines and dive below overhead arches. Mine contact costs one hull plate.</dd>
+              <dt>Supply &amp; O₂ Beacons</dt><dd>Restore +30% O₂, +1 hull plate, and +1 torpedo at each beacon, up to capacity.</dd>
+              <dt>Checkpoint Buoys</dt><dd>Pass close to save your supplies and position. One hull breach per dive can return you to the latest buoy.</dd>
+              <dt>Bio-Lock Iris Gates</dt><dd>Open the central aperture with calm breathing for 2.5s, a calm pulse, or Dead Silent. Throttling against a locked iris can force it open at the cost of an alarm burst.</dd>
+              <dt>Sonic Seal Vaults</dt><dd>Speak or whisper within 110 m of a violet Voice Resonance Cache to get +1 Torpedo &amp; +1 Flare.</dd>
               <dt>Anglerfish Leviathan</dt><dd>Hunts loud submarines, lunges close-in, and retreats when stunned by a torpedo (2× stun under Eye-Shutter Deep Echo).</dd>
             </dl>
           </section>
           <section aria-labelledby="hb-manual-biometrics">
             <h3 id="hb-manual-biometrics">Presage SmartSpectra Biometric Verbs</h3>
-            <p><strong>1. Pulse:</strong> Elevated BPM expands your acoustic ring &amp; locks Listening Gates. <strong>2. Breathing:</strong> Live chest motion trims depth; slow steady breaths lock <em>Silent Ballast</em> (-35% ring, +2.2%/s O₂ regen, -75% current drift). <strong>3. Voice:</strong> Speaking aloud drops Decoy Echoes &amp; unlocks Resonance Caches. <strong>4. Eye Shutter (0.5s):</strong> Unleashes Deep Echolocation &amp; exposes the Leviathan weak spot.</p>
+            <p><strong>1. Pulse:</strong> Elevated BPM expands your acoustic ring. <strong>2. Breathing:</strong> Slow, steady breaths charge <em>Silent Ballast</em> (−35% ring, +2.2%/s O₂ regen). <strong>3. Voice:</strong> Speaking aloud drops Decoy Echoes &amp; unlocks Sonic Seal Vaults. <strong>4. Eye Shutter (0.5s):</strong> Unleashes Deep Echolocation &amp; exposes the Leviathan weak spot.</p>
           </section>
         </div>
         <footer><button type="button" onClick={() => { setGuideVisible(true); changeManual(false); }}>Show mission guide</button></footer>

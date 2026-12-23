@@ -110,7 +110,7 @@ it('lures the sector two predator to the origin of a one-second whisper', () => 
   const north = CANYON_FORKS[1]!.northCenterY(x);
   const player = { x, y: north - 45 };
   const predatorY = player.y + 85;
-  f.dive = { ...f.dive, sector: 2, player, predator: { ...f.dive.predator, x, y: predatorY } };
+  f.dive = { ...f.dive, sector: 2, player: { ...player, z: 0 }, predator: { ...f.dive.predator, x, y: predatorY } };
   const { dive } = f.run(50, 1_000, { talking: true, trace: [0, 1, -1, 0] });
   expect(dive).toMatchObject({
     cabinNoise: true, respiratoryLockPaused: true, breathStd: null, echo: player,

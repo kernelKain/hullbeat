@@ -17,13 +17,6 @@ export type VolumetricBeamMaterial = THREE.ShaderMaterial & {
     uTime: THREE.IUniform<number>;
   };
 };
-export type ListeningGateMaterial = THREE.ShaderMaterial & {
-  uniforms: {
-    uTime: THREE.IUniform<number>;
-    uSync: THREE.IUniform<number>;
-    uUnlocked: THREE.IUniform<number>;
-  };
-};
 
 export function createCausticFloorMaterial(): CausticFloorMaterial {
   return new THREE.ShaderMaterial({
@@ -145,51 +138,6 @@ export function createVolumetricBeamMaterial(colorHex: number, opacity: number):
     side: THREE.DoubleSide,
     toneMapped: false,
   }) as VolumetricBeamMaterial;
-}
-
-export function createListeningGateMaterial(): ListeningGateMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uSync: { value: 0 },
-      uUnlocked: { value: 0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uSync;
-      uniform float uUnlocked;
-      varying vec2 vUv;
-
-      void main() {
-        vec3 red = vec3(1.0, 0.24, 0.30);
-        vec3 amber = vec3(1.0, 0.72, 0.22);
-        vec3 emerald = vec3(0.24, 1.0, 0.70);
-
-        vec3 lockedCol = mix(red, amber, clamp(uSync * 1.35, 0.0, 1.0));
-        vec3 col = mix(lockedCol, emerald, clamp(uUnlocked, 0.0, 1.0));
-
-        float scan = 0.55 + 0.45 * sin(vUv.y * 38.0 - uTime * 6.5);
-        float bars = smoothstep(0.18, 0.88, abs(sin(vUv.x * 24.0)));
-        float edge = smoothstep(0.0, 0.08, vUv.x) * smoothstep(1.0, 0.92, vUv.x);
-        float vert = smoothstep(0.0, 0.12, vUv.y) * smoothstep(1.0, 0.88, vUv.y);
-        float baseAlpha = mix(0.42, 0.06, clamp(uUnlocked, 0.0, 1.0));
-        float alpha = baseAlpha * (0.45 + 0.55 * scan * bars) * edge * vert;
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  }) as ListeningGateMaterial;
 }
 
 export class BloomPerformanceGovernor {

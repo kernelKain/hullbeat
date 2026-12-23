@@ -6,9 +6,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   BloomPerformanceGovernor,
   createCausticFloorMaterial,
-  createListeningGateMaterial,
   createVolumetricBeamMaterial,
-  type ListeningGateMaterial,
 } from './abyssalShaders';
 import {
   createBasaltTextureSet,
@@ -16,9 +14,10 @@ import {
   type ProceduralTextureSet,
 } from './proceduralTextures';
 import { MarineLifeSystem } from './marineLife';
-import { CANYON_FORKS, canyonOuterHalfWidthAt, roadFeatureY, type CanyonFork } from '../../engine/canyonNetwork';
+import { createBiometricWorld, type ListeningGate } from '../../engine/biometricGameplay';
+import { CANYON_FORKS, canyonBoundsAt, canyonOuterHalfWidthAt, roadFeatureY, type CanyonFork } from '../../engine/canyonNetwork';
 import { centerY, type Point, type Sector } from '../../engine/predatorAi';
-import { createWorldFeatures, halfWidth, MOVE_PER_SECOND, sectorAt } from '../../engine/stealthEngine';
+import { ARCH_ALTITUDE, ARCH_HALF_HEIGHT, createWorldFeatures, halfWidth, MAX_ALTITUDE, MOVE_PER_SECOND, sectorAt } from '../../engine/stealthEngine';
 import type { ConsoleFrame } from '../fixtureDive';
 
 export type CameraMode = 'chase' | 'cockpit';
@@ -98,12 +97,12 @@ export function boostFov(boosting: boolean, reducedMotion: boolean): number {
   return boosting && !reducedMotion ? 72 : 62;
 }
 
-export function toWorldPosition({ x, y }: Point, elevation = 0): XYZ { return [x, elevation, y]; }
+export function toWorldPosition({ x, y, z = 0 }: Point & { z?: number }, elevation = 0): XYZ { return [x, z + elevation, y]; }
 export function sectorFogDensity(sector: Sector): number { return FOG[sector]; }
-export function cameraPose({ x, y }: Point, mode: CameraMode): { position: XYZ; target: XYZ } {
+export function cameraPose({ x, y, z = 0 }: Point & { z?: number }, mode: CameraMode, pitch = 0): { position: XYZ; target: XYZ } {
   return mode === 'chase'
-    ? { position: [x - 44, 17, y], target: [x + 95, -2, y] }
-    : { position: [x + 10, 2.5, y], target: [x + 140, -1, y] };
+    ? { position: [x - 44, z + 17, y], target: [x + 95, z - 2 + pitch * 18, y] }
+    : { position: [x + 10, z + 2.5, y], target: [x + 140, z - 1 + pitch * 60, y] };
 }
 export function sonarWaveProgress(elapsedMs: number, pingUntilMs: number): number | null {
   const remaining = pingUntilMs - elapsedMs;
@@ -541,34 +540,100 @@ function createPhantomSilhouette(scene: THREE.Scene) {
 }
 
 interface MineVisual { root: THREE.Group; led: GlowMesh; detection: GlowMesh }
-interface VentVisual { root: THREE.Group; cap: GlowMesh; light: THREE.PointLight; bubbles: GlowMesh[] }
-interface PlumeVisual { root: THREE.Group; vapour: GlowMesh[]; floorRing: GlowMesh }
-interface SalvageVisual { root: THREE.Group; crate: THREE.Group; light: THREE.PointLight; beacon: GlowMesh }
-interface CurrentVisual { root: THREE.Group; streaks: GlowMesh[]; radius: number; pushY: number }
-interface GateVisual { root: THREE.Group; curtain: THREE.Mesh<THREE.BufferGeometry, ListeningGateMaterial>; mat: ListeningGateMaterial; lamps: GlowMesh[]; light: THREE.PointLight }
+interface BeaconVisual { root: THREE.Group; lamp: GlowMesh }
+interface GateVisual {
+  blades: { mesh: THREE.Mesh; angle: number }[];
+  ring: GlowMesh;
+  segments: GlowMesh[];
+  guides: GlowMesh[];
+  opening: number;
+}
 interface CacheVisual { root: THREE.Group; crystal: THREE.Mesh; rings: [GlowMesh, GlowMesh]; light: THREE.PointLight }
 interface TorpedoVisual { root: THREE.Group; wake: GlowMesh }
 interface FlareVisual { root: THREE.Group; core: GlowMesh; halo: GlowMesh; light: THREE.PointLight }
 interface ExplosionVisual { root: THREE.Group; ring: GlowMesh; core: GlowMesh; shards: GlowMesh[]; dirs: XYZ[] }
 
+function bioLockIris(root: THREE.Group, gate: ListeningGate, steel: THREE.MeshStandardMaterial): GateVisual {
+  root.name = `Bio-Lock Iris ${gate.id}`;
+  const { minY, maxY } = canyonBoundsAt(gate.x);
+  const r = gate.apertureRadius;
+  const wall = new THREE.Shape();
+  wall.moveTo(gate.apertureY - maxY, FLOOR - 4 - gate.apertureZ);
+  wall.lineTo(gate.apertureY - minY, FLOOR - 4 - gate.apertureZ);
+  wall.lineTo(gate.apertureY - minY, MAX_ALTITUDE + 16 - gate.apertureZ);
+  wall.lineTo(gate.apertureY - maxY, MAX_ALTITUDE + 16 - gate.apertureZ);
+  wall.closePath();
+  const hole = new THREE.Path();
+  hole.absarc(0, 0, r, 0, TAU, true);
+  wall.holes.push(hole);
+  const slab = solid(root, new THREE.ExtrudeGeometry(wall, { depth: 7, bevelEnabled: false, curveSegments: 24 }), steel, [-3.5, 0, 0]);
+  slab.rotation.y = Math.PI / 2;
+
+  const ribMaterial = new THREE.MeshStandardMaterial({ color: 0x4c605d, roughness: 0.45, metalness: 0.64, emissive: 0x18302d });
+  const ribGeometry = new THREE.BoxGeometry(2.5, 61, 2.3);
+  const boltGeometry = new THREE.CylinderGeometry(0.82, 0.96, 0.8, 6);
+  for (const side of [-1, 1]) {
+    solid(root, ribGeometry, ribMaterial, [-4, 5, side * (r + 10)]);
+    for (const height of [-14, 14]) {
+      solid(root, boltGeometry, ribMaterial, [-5.4, height, side * (r + 5)]).rotation.z = Math.PI / 2;
+    }
+  }
+
+  const bezel = solid(root, new THREE.TorusGeometry(r + 1.4, 1.4, 8, 48), steel, [-4.2, 0, 0]);
+  bezel.rotation.y = Math.PI / 2;
+  const ring = glow(root, new THREE.TorusGeometry(r + 0.45, 0.62, 6, 48), RED, 1, [-5.2, 0, 0]);
+  ring.name = '40m circular aperture';
+  ring.rotation.y = Math.PI / 2;
+  const segments = Array.from({ length: 16 }, (_, index) => {
+    const segment = glow(root, new THREE.RingGeometry(r + 2.45, r + 3.25, 4, 1, index * TAU / 16, TAU / 19),
+      AMBER, 1, [-5.3, 0, 0]);
+    segment.rotation.y = -Math.PI / 2;
+    segment.visible = false;
+    return segment;
+  });
+
+  const panel = new THREE.Shape();
+  const bladeCount = 8;
+  const halfAngle = TAU / (2 * bladeCount) - 0.013;
+  panel.moveTo(r * 0.08, 0);
+  panel.lineTo(r * Math.cos(-halfAngle), r * Math.sin(-halfAngle));
+  panel.absarc(0, 0, r, -halfAngle, halfAngle, false);
+  panel.closePath();
+  const bladeGeometry = new THREE.ExtrudeGeometry(panel, { depth: 1.8, bevelEnabled: false, curveSegments: 8 });
+  const bladeMaterial = new THREE.MeshStandardMaterial({
+    color: 0x425d5e, roughness: 0.42, metalness: 0.48, emissive: 0x172221,
+  });
+  const blades = Array.from({ length: bladeCount }, (_, index) => {
+    const angle = index * TAU / bladeCount;
+    const mesh = solid(root, bladeGeometry, bladeMaterial, [0, 0, 0]);
+    mesh.rotation.set(0, Math.PI / 2, angle);
+    return { mesh, angle };
+  });
+  const guides: GlowMesh[] = [];
+  const chevronStroke = new THREE.BoxGeometry(12, 0.35, 0.7);
+  for (const distance of [-16, -29, -42]) {
+    for (const side of [-1, 1]) {
+      const chevron = glow(root, chevronStroke, AMBER, 0.8,
+        [distance, FLOOR + 1 - gate.apertureZ, side * 3.35]);
+      chevron.rotation.y = side * 0.58;
+      guides.push(chevron);
+    }
+  }
+  return { blades, ring, segments, guides, opening: 0 };
+}
+
 function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry, basalt: ProceduralTextureSet, hullTex: ProceduralTextureSet) {
   const layout = createWorldFeatures();
+  const bio = createBiometricWorld();
   const mines = new Map<string, MineVisual>();
-  const vents = new Map<string, VentVisual>();
-  const plumes = new Map<string, PlumeVisual>();
-  const salvagePods = new Map<string, SalvageVisual>();
+  const supplies = new Map<string, BeaconVisual>();
+  const checkpoints = new Map<string, BeaconVisual>();
   const steel = new THREE.MeshStandardMaterial({ color: 0x293b36, roughness: 0.55, metalness: 0.62, emissive: 0x131817 });
-  const rock = new THREE.MeshStandardMaterial({ color: 0x2b302a, roughness: 0.91, emissive: 0x21140b });
-  const salvageGold = new THREE.MeshStandardMaterial({ color: 0xd4a442, roughness: 0.32, metalness: 0.78, emissive: 0x4a3108 });
   const spikes = new THREE.ConeGeometry(0.75, 4.3, 5);
-  const cable = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([0, FLOOR, 0, 0, -3, 0], 3));
   const cableInk = new THREE.LineBasicMaterial({ color: 0x9d736b, transparent: true, opacity: 0.58 });
-  const stack = new THREE.CylinderGeometry(3.6, 5.2, 6, 8);
-  const collar = new THREE.TorusGeometry(3.45, 0.42, 6, 16);
-  const crateGeo = new THREE.BoxGeometry(5.2, 4.2, 5.2);
   const spikePlacement = new THREE.Object3D();
   const direction = new THREE.Vector3();
-  const rootFor = (point: Point) => {
+  const rootFor = (point: Point & { z?: number }) => {
     const root = new THREE.Group();
     root.position.set(...toWorldPosition(point));
     scene.add(root);
@@ -576,7 +641,9 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
   };
   for (const mine of layout.mines) {
     const root = rootFor(mine);
+    root.name = `Depth-layered mine ${mine.id}`;
     solid(root, sphere, steel, [0, 0, 0], [4, 3.8, 4]);
+    const cable = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, FLOOR - mine.z, 0), new THREE.Vector3(0, -3, 0)]);
     root.add(new THREE.Line(cable, cableInk));
     const barbs = new THREE.InstancedMesh(spikes, steel, 10);
     for (let i = 0; i < barbs.count; i += 1) {
@@ -596,35 +663,29 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     detection.scale.setScalar(mine.radius);
     mines.set(mine.id, { root, led, detection });
   }
-  for (const vent of layout.oxygenVents) {
-    const root = rootFor(vent);
-    solid(root, stack, steel, [0, FLOOR + 3, 0]);
-    const cap = flatRing(root, collar, CYAN, 0.9, [0, FLOOR + 6, 0]);
-    const light = pointLight(root, CYAN, 106, 58, [0, FLOOR + 8, 0]);
-    const bubbles = Array.from({ length: 4 }, () => flatRing(root, ring, CYAN, 0.6));
-    vents.set(vent.id, { root, cap, light, bubbles });
+  for (const supply of layout.supplyBeacons) {
+    const root = rootFor(supply);
+    root.name = `Supply & O₂ Beacon ${supply.id}`;
+    solid(root, new THREE.BoxGeometry(8, 6, 8), steel);
+    for (const side of [-1, 1]) {
+      glow(root, new THREE.BoxGeometry(0.2, 3.5, 0.5), CYAN, 1, [side * 4.1, 0, 0]);
+      glow(root, new THREE.BoxGeometry(0.2, 0.5, 3.5), CYAN, 1, [side * 4.1, 0, 0]);
+    }
+    flatRing(root, ring, CYAN, 0.63, [0, -3, 0]).scale.setScalar(8.5);
+    const lamp = glow(root, sphere, CYAN, 0.9, [0, 4.2, 0]);
+    lamp.scale.setScalar(1.65);
+    supplies.set(supply.id, { root, lamp });
   }
-  for (const plume of layout.thermalPlumes) {
-    const root = rootFor(plume);
-    solid(root, stack, rock, [0, FLOOR + 2, 0], [2.1, 0.85, 1.5]);
-    const rim = flatRing(root, collar, 0xff9e44, 0.9, [0, FLOOR + 4.5, 0]);
-    rim.scale.set(1.7, 1.15, 1);
-    const floorRing = flatRing(root, ring, 0x409f91, 0.15, [0, FLOOR + 2.8, 0]);
-    floorRing.scale.setScalar(plume.radius);
-    const vapour = [0xff9e44, 0x2f8f82, 0x59c7b2].map((color) => flatRing(root, ring, color, 0.18));
-    plumes.set(plume.id, { root, vapour, floorRing });
-  }
-  for (const pod of layout.salvagePods) {
-    const root = rootFor(pod);
-    root.add(new THREE.Line(cable, cableInk));
-    const crate = new THREE.Group();
-    root.add(crate);
-    solid(crate, crateGeo, salvageGold);
-    const beacon = glow(crate, sphere, GOLD, 0.9, [0, 3.2, 0]);
-    beacon.scale.setScalar(1.05);
-    flatRing(root, ring, GOLD, 0.35, [0, -2, 0]).scale.setScalar(11);
-    const light = pointLight(root, GOLD, 160, 72, [0, 4, 0]);
-    salvagePods.set(pod.id, { root, crate, light, beacon });
+  for (const buoy of layout.checkpointBuoys) {
+    const root = rootFor(buoy);
+    root.name = `Checkpoint Buoy ${buoy.id}`;
+    solid(root, new THREE.CylinderGeometry(0.8, 1.8, 25, 8), steel, [0, -11, 0]);
+    solid(root, new THREE.OctahedronGeometry(4.1), steel, [0, 4, 0]);
+    const lamp = glow(root, new THREE.TorusGeometry(4.9, 0.55, 6, 24), GOLD, 1, [0, 4, 0]);
+    lamp.rotation.y = Math.PI / 2;
+    const collar = glow(root, new THREE.TorusGeometry(3.2, 0.3, 6, 16), GOLD, 0.8, [0, -4, 0]);
+    collar.rotation.x = Math.PI / 2;
+    checkpoints.set(buoy.id, { root, lamp });
   }
   // Phase L: 10 sculpted 3D interior Rock Pillars, Arches & Sunken Wrecks
   const pillarRockMat = new THREE.MeshStandardMaterial({
@@ -646,7 +707,7 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     roughness: 0.56,
   });
   for (const pillar of layout.rockPillars) {
-    const root = rootFor(pillar);
+    const root = rootFor({ x: pillar.x, y: pillar.y });
     if (pillar.kind === 'SPIRE') {
       const h = 76;
       const body = solid(root, new THREE.CylinderGeometry(pillar.radius * 0.52, pillar.radius * 1.04, h, 9, 3), pillarRockMat, [0, FLOOR + h * 0.5 - 2, 0]);
@@ -657,16 +718,17 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
       const vein = glow(root, new THREE.TorusGeometry(pillar.radius * 0.74, 0.42, 6, 18), pillar.x > 2000 ? RED : CYAN, 0.72, [0, -2, 0]);
       vein.rotation.x = Math.PI / 2;
     } else if (pillar.kind === 'ARCH') {
-      const span = pillar.radius * 2.4;
+      const span = pillar.radius + 9;
+      const z = pillar.z ?? ARCH_ALTITUDE;
       const curve = new THREE.CatmullRomCurve3([
         new THREE.Vector3(0, FLOOR - 2, -span),
-        new THREE.Vector3(2, 16, -span * 0.65),
-        new THREE.Vector3(-2, 30, 0),
-        new THREE.Vector3(2, 16, span * 0.65),
+        new THREE.Vector3(0, z - 2, -span * 0.8),
+        new THREE.Vector3(0, z, 0),
+        new THREE.Vector3(0, z - 2, span * 0.8),
         new THREE.Vector3(0, FLOOR - 2, span),
       ]);
-      solid(root, new THREE.TubeGeometry(curve, 18, 6.2, 7, false), pillarRockMat);
-      glow(root, sphere, CYAN, 0.75, [0, 25, 0]).scale.setScalar(1.8);
+      solid(root, new THREE.TubeGeometry(curve, 18, ARCH_HALF_HEIGHT, 7, false), pillarRockMat);
+      glow(root, sphere, CYAN, 0.75, [-6, z - ARCH_HALF_HEIGHT + 1, 0]).scale.setScalar(1.8);
     } else {
       // WRECK_HULL: tilted sunken steel freighter bow & ribs
       const hullBox = solid(root, new THREE.BoxGeometry(pillar.radius * 1.75, 28, pillar.radius * 1.25), wreckHullMat, [0, FLOOR + 13, 0]);
@@ -677,16 +739,6 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     }
   }
 
-  // Phase L: 3 Hydrothermal Cross-Current animated luminous streams
-  const currents: CurrentVisual[] = [];
-  const streakGeo = new THREE.BoxGeometry(1.4, 0.5, 16);
-  for (const cur of layout.currents) {
-    const root = rootFor(cur);
-    const streaks = Array.from({ length: 10 }, () => glow(root, streakGeo, 0x5ceeff, 0.52));
-    currents.push({ root, streaks, radius: cur.radius, pushY: cur.pushY });
-  }
-
-  // Phase K: 3 Towering 3D Abyssal Listening Gates (x = 760, 1740, 2680)
   const gates = new Map<string, GateVisual>();
   const pylonMat = new THREE.MeshStandardMaterial({
     color: 0x263f3d,
@@ -697,26 +749,9 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     roughness: 0.34,
     emissive: 0x0c1e1d,
   });
-  for (const gx of [760, 1740, 2680]) {
-    const hw = halfWidth(sectorAt(gx));
-    const root = new THREE.Group();
-    root.position.set(gx, 0, centerY(gx));
-    scene.add(root);
-    const lamps: GlowMesh[] = [];
-    for (const side of [-1, 1]) {
-      const z = side * (hw - 8);
-      solid(root, new THREE.CylinderGeometry(4.2, 6.4, 68, 8), pylonMat, [0, 8, z]);
-      const lamp = glow(root, sphere, RED, 0.95, [-3.8, 10, z - side * 3.5]);
-      lamp.scale.setScalar(2.4);
-      lamps.push(lamp);
-    }
-    const mat = createListeningGateMaterial();
-    const curtain = new THREE.Mesh(new THREE.PlaneGeometry(hw * 2 - 12, 56), mat);
-    curtain.rotation.y = Math.PI / 2;
-    curtain.position.y = 4;
-    root.add(curtain);
-    const light = pointLight(root, RED, 520, 130, [-14, 6, 0]);
-    gates.set(`gate-${gx}`, { root, curtain, mat, lamps, light });
+  for (const gate of bio.listeningGates) {
+    const root = rootFor({ x: gate.x, y: gate.apertureY, z: gate.apertureZ });
+    gates.set(gate.id, bioLockIris(root, gate, pylonMat));
   }
 
   // Phase K: 3 Crystalline Voice Resonance Caches (x = 580, 1490, 2320)
@@ -728,17 +763,17 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     metalness: 0.25,
     roughness: 0.12,
   });
-  for (const [cx, offset] of [[580, -36], [1490, 42], [2320, -28]] as const) {
-    const root = rootFor({ x: cx, y: centerY(cx) + offset });
+  for (const cache of bio.resonanceCaches) {
+    const root = rootFor(cache);
     const crystal = solid(root, new THREE.OctahedronGeometry(4.8, 0), crystalMat, [0, 2, 0]);
     const r1 = glow(root, new THREE.TorusGeometry(8.2, 0.32, 6, 28), 0xe2a8ff, 0.78, [0, 2, 0]);
     const r2 = glow(root, new THREE.TorusGeometry(11.4, 0.24, 6, 28), AMBER, 0.65, [0, 2, 0]);
     r2.rotation.x = Math.PI / 2;
     const light = pointLight(root, 0xc97cff, 260, 88, [0, 4, 0]);
-    caches.set(`cache-${cx}`, { root, crystal, rings: [r1, r2], light });
+    caches.set(cache.id, { root, crystal, rings: [r1, r2], light });
   }
 
-  return { mines, vents, plumes, salvagePods, currents, gates, caches };
+  return { mines, supplies, checkpoints, gates, caches };
 }
 
 function createCombatPools(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE.BufferGeometry) {
@@ -958,7 +993,7 @@ export class AbyssalScene {
     this.trenchParts.floorMaterial.uniforms.uSectorMix.value = clamp(dive.player.x / 1000, 0, 2);
     this.trenchParts.floorMaterial.uniforms.uFogColor.value.setHex(biome.fogHex);
     this.trenchParts.floorMaterial.uniforms.uFogDensity.value = this.fog.density;
-    this.trenchParts.floorMaterial.uniforms.uSubPos.value.set(dive.player.x, 0, dive.player.y);
+    this.trenchParts.floorMaterial.uniforms.uSubPos.value.set(...toWorldPosition(dive.player));
     this.trenchParts.floorMaterial.uniforms.uScanStrength.value = scan;
     this.trenchParts.godRayMat.uniforms.uTime.value = t;
     for (let i = 0; i < this.trenchParts.magmaFissures.length; i += 1) {
@@ -972,7 +1007,7 @@ export class AbyssalScene {
     this.marineLife.update(timeMs / 1000, dive.player, dive.boosting, pingFired, reducedMotion, brownout > 0.4);
     this.updateSubmarine(dive, t, damping, dt, reducedMotion, brownout);
     this.updatePredator(dive, t, damping, scan, snap);
-    this.updateFeatures(dive, t, scan);
+    this.updateFeatures(dive, t, scan, damping);
     this.updateCombat(dive, t);
     this.updatePhantom(dive.player, scare?.silhouetteProgress ?? null);
     this.updateSnow(dive.player, t);
@@ -1014,7 +1049,7 @@ export class AbyssalScene {
       this.camera.updateProjectionMatrix();
     }
 
-    const pose = cameraPose(dive.player, this.mode);
+    const pose = cameraPose(dive.player, this.mode, dive.pitchRad);
     this.nextPosition.set(...pose.position);
     this.nextTarget.set(...pose.target);
     const hullShake = reducedMotion ? 0 : clamp((dive.hullFlashUntilMs - dive.elapsedMs) / 1200, 0, 1) ** 2;
@@ -1044,11 +1079,10 @@ export class AbyssalScene {
     brownoutFactor: number,
   ) {
     const { root, hull, rotor, aura, exhaust, propBubbles, strobe, headlights, beamMat } = this.sub;
-    const breathElevation = reduced ? 0 : dive.depthTrim * 3.8;
-    root.position.set(...toWorldPosition(dive.player, breathElevation));
+    root.position.set(...toWorldPosition(dive.player));
     hull.rotation.x = lerp(hull.rotation.x, reduced ? 0 : -dive.bankRad, damping);
     hull.rotation.y = lerp(hull.rotation.y, reduced ? 0 : -dive.headingRad * 0.45, damping);
-    hull.rotation.z = lerp(hull.rotation.z, reduced ? 0 : dive.depthTrim * 0.14 + clamp(dive.velocity.x / MOVE_PER_SECOND, -1, 1) * 0.06, damping);
+    hull.rotation.z = lerp(hull.rotation.z, dive.pitchRad + (reduced ? 0 : dive.depthTrim * 0.08), damping);
     const speed = Math.hypot(dive.velocity.x, dive.velocity.y);
     rotor.rotation.x = reduced ? 0 : (rotor.rotation.x + dt * (3 + speed * 0.25 + (dive.boosting ? 18 : 0))) % TAU;
     strobe.material.opacity = 0.44 + 0.48 * (0.5 + Math.sin(t * 4.7) * 0.5);
@@ -1075,8 +1109,7 @@ export class AbyssalScene {
     });
 
     aura.scale.setScalar(Math.max(1, dive.ringR));
-    aura.material.color.setHex(dive.inThermalPlume ? CYAN : dive.cabinNoise || dive.ringR >= 135 ? RED : dive.boosting || dive.ringR >= 65 ? AMBER : MINT);
-    aura.material.opacity = dive.inThermalPlume ? 0.56 + 0.16 * Math.sin(t * 6) : 0.39;
+    aura.material.color.setHex(dive.cabinNoise || dive.ringR >= 135 ? RED : dive.boosting || dive.ringR >= 65 ? AMBER : MINT);
   }
 
   private updatePredator(dive: ConsoleFrame['dive'], t: number, damping: number, scan: number, snap: boolean) {
@@ -1126,7 +1159,7 @@ export class AbyssalScene {
     }
   }
 
-  private updateFeatures(dive: ConsoleFrame['dive'], t: number, scan: number) {
+  private updateFeatures(dive: ConsoleFrame['dive'], t: number, scan: number, damping: number) {
     for (const mine of dive.mines) {
       const visual = this.features.mines.get(mine.id);
       if (!visual) continue;
@@ -1137,66 +1170,33 @@ export class AbyssalScene {
       visual.detection.material.color.setHex(scan > 0 ? MINT : RED);
       visual.detection.material.opacity = 0.13 + 0.72 * scan;
     }
-    for (const vent of dive.oxygenVents) {
-      const visual = this.features.vents.get(vent.id);
+    for (const supply of dive.supplyBeacons) {
+      const visual = this.features.supplies.get(supply.id);
       if (!visual) continue;
-      visual.root.position.set(...toWorldPosition(vent));
-      visual.cap.material.opacity = vent.collected ? 0.21 : 0.92;
-      visual.light.intensity = vent.collected ? 0 : 106;
-      visual.bubbles.forEach((bubble, i) => {
-        bubble.visible = !vent.collected;
-        if (vent.collected) return;
-        const phase = (t * 0.36 + i / 4) % 1;
-        bubble.position.set(1.6 * Math.sin(t * 2 + i), FLOOR + 6 + phase * 29, Math.cos(t * 1.6 + i) * 1.45);
-        bubble.scale.setScalar(1.2 + 4.4 * phase);
-        bubble.material.opacity = 0.82 * (1 - phase);
-      });
+      visual.root.visible = !supply.collected;
+      visual.lamp.material.opacity = 0.76 + 0.17 * Math.sin(t * 4 + supply.x);
     }
-    for (const plume of dive.thermalPlumes) {
-      const visual = this.features.plumes.get(plume.id);
-      if (!visual) continue;
-      visual.root.position.set(...toWorldPosition(plume));
-      visual.floorRing.material.opacity = 0.16 + scan * 0.3;
-      visual.vapour.forEach((ring, i) => {
-        const phase = (t * 0.27 + i / 3) % 1;
-        ring.position.set(Math.cos(t * 1.1 + i) * 9 * phase, FLOOR + 5 + phase * 63, Math.sin(t + i) * 7 * phase);
-        ring.scale.setScalar(4 + phase * (plume.radius * 0.67));
-        ring.rotation.set(-Math.PI / 2 + 0.23 * Math.sin(t + i), 0.2 * Math.cos(t + i), 0);
-        ring.material.opacity = 0.52 * (1 - phase);
-      });
-    }
-    for (const pod of dive.salvagePods) {
-      const visual = this.features.salvagePods.get(pod.id);
-      if (!visual) continue;
-      visual.root.visible = !pod.collected;
-      if (pod.collected) continue;
-      visual.root.position.set(...toWorldPosition(pod, Math.sin(t * 2.1 + pod.x) * 1.6));
-      visual.crate.rotation.y = t * 1.15;
-      visual.beacon.material.opacity = 0.62 + 0.36 * Math.sin(t * 5.2);
-      visual.light.intensity = 135 + 45 * Math.sin(t * 5.2);
-    }
-    for (const cur of this.features.currents) {
-      const dir = Math.sign(cur.pushY) || 1;
-      cur.streaks.forEach((streak, i) => {
-        const phase = (t * 0.9 + i / cur.streaks.length) % 1;
-        const xOff = (seed(i * 19 + cur.radius) - 0.5) * cur.radius * 1.1;
-        const yOff = -10 + seed(i * 31 + 7) * 24;
-        const zOff = (phase - 0.5) * cur.radius * 1.65 * dir;
-        streak.position.set(xOff, yOff, zOff);
-        streak.material.opacity = Math.sin(phase * Math.PI) * 0.56;
-      });
+    for (const buoy of dive.checkpointBuoys) {
+      this.features.checkpoints.get(buoy.id)?.lamp.material.color.setHex(dive.checkpoint?.id === buoy.id ? MINT : GOLD);
     }
     for (const gate of dive.listeningGates) {
       const visual = this.features.gates.get(gate.id);
       if (!visual) continue;
-      visual.mat.uniforms.uTime.value = t;
-      visual.mat.uniforms.uSync.value = gate.syncProgress;
-      visual.mat.uniforms.uUnlocked.value = gate.unlocked ? 1 : 0;
-      visual.curtain.position.y = gate.unlocked ? 38 : 4;
-      const col = gate.unlocked ? MINT : gate.syncProgress > 0.3 ? AMBER : RED;
-      for (const lamp of visual.lamps) lamp.material.color.setHex(col);
-      visual.light.color.setHex(col);
-      visual.light.intensity = gate.unlocked ? 180 : 540 + 120 * Math.sin(t * 5);
+      const progress = gate.unlocked ? 1 : Math.max(gate.syncProgress, gate.bypassProgress);
+      const ink = gate.unlocked ? MINT : progress > 0 ? AMBER : RED;
+      visual.ring.material.color.setHex(ink);
+      visual.guides.forEach(guide => guide.material.color.setHex(ink));
+      visual.segments.forEach((segment, index) => {
+        segment.visible = progress > index / visual.segments.length;
+        segment.material.color.setHex(ink);
+      });
+      visual.opening = lerp(visual.opening, gate.unlocked ? 1 : 0, damping);
+      for (const { mesh, angle } of visual.blades) {
+        const travel = gate.apertureRadius * 1.15 * visual.opening;
+        mesh.visible = visual.opening < 0.98;
+        mesh.position.y = Math.sin(angle) * travel;
+        mesh.position.z = -Math.cos(angle) * travel;
+      }
     }
     for (const cache of dive.resonanceCaches) {
       const visual = this.features.caches.get(cache.id);

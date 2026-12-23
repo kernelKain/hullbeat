@@ -2,7 +2,7 @@ import { AudioLines, Crosshair, Flame, Gauge, Move, Radar, Rocket, ScanFace, Shi
 import type { CSSProperties, PointerEvent } from 'react';
 import type { ConsoleFrame } from './fixtureDive';
 
-export type SteerKey = 'W' | 'A' | 'S' | 'D';
+export type SteerKey = 'W' | 'A' | 'S' | 'D' | 'R' | 'C';
 
 interface TelemetryRailProps {
   view: ConsoleFrame;
@@ -21,7 +21,8 @@ interface TelemetryRailProps {
 }
 
 const KEYS = [
-  ['W', 'Steer up'], ['A', 'Steer left'], ['S', 'Steer down'], ['D', 'Steer right'],
+  ['W', 'Forward throttle'], ['A', 'Steer left'], ['S', 'Reverse throttle'], ['D', 'Steer right'],
+  ['R', 'Ascend'], ['C', 'Dive'],
 ] as const;
 
 const PREDATOR_LABEL = {
@@ -116,7 +117,7 @@ export function TelemetryRail({
         <div className="hb-rail-line hb-steer"><span><Move size={16} /> Steer</span>
           <div className="hb-keys">{KEYS.map(([key, label]) => (
             <button key={key} type="button" className="hb-key"
-              aria-label={use3D && (key === 'W' || key === 'S') ? (key === 'W' ? 'Steer forward' : 'Steer in reverse') : label} disabled={controlsDisabled}
+              aria-label={label} disabled={controlsDisabled}
               onPointerDown={(event) => hold(event, key)} onPointerUp={(event) => onRelease(event.pointerId)}
               onPointerCancel={(event) => onRelease(event.pointerId)} onLostPointerCapture={(event) => onRelease(event.pointerId)}
               onClick={(event) => { if (event.detail === 0) onTap(key); }}>{key}</button>

@@ -55,6 +55,15 @@ describe('AbyssalScene helpers', () => {
     });
   });
 
+  it('moves the submarine and camera in world altitude and pitches the cockpit view', () => {
+    const sub = { x: 320, y: -45, z: 12 };
+    expect(toWorldPosition(sub)).toEqual([320, 12, -45]);
+    expect(cameraPose(sub, 'chase').position).toEqual([276, 29, -45]);
+    expect(cameraPose(sub, 'cockpit', 0.25)).toEqual({
+      position: [330, 14.5, -45], target: [460, 26, -45],
+    });
+  });
+
   it('measures sonar travel over four seconds of simulation time and hides expired pings', () => {
     expect(sonarWaveProgress(0, 0)).toBeNull();
     expect(sonarWaveProgress(3000, 7000)).toBe(0);

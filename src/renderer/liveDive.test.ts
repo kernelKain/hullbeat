@@ -65,7 +65,7 @@ describe('LiveDive', () => {
     const after = dive.tick(16, forward);
     expect(after.frame.isTalking).toBe(false);
     expect(after.dive.echo).toMatchObject(before.dive.player);
-    expect(after.dive.predator.target).toEqual(before.dive.player);
+    expect(after.dive.predator.target).toEqual({ x: before.dive.player.x, y: before.dive.player.y });
     expect(after.dive.pingUntilMs - after.dive.elapsedMs).toBe(4000);
     const repeated = dive.tick(16, forward);
     expect(repeated.dive.echo).toEqual(after.dive.echo);

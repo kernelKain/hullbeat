@@ -7,11 +7,11 @@ describe('MissionGuideTracker', () => {
     const dive = createDive();
     for (const direction of [-1, 1]) {
       const tracker = new MissionGuideTracker(1230);
-      expect(tracker.update({ ...dive, player: { x: 1230 + direction * 49.99, y: 180 } }, false)).toMatchObject({
+      expect(tracker.update({ ...dive, player: { x: 1230 + direction * 49.99, y: 180, z: 20 } }, false)).toMatchObject({
         stepIndex: 0, badge: '01/04', title: 'STEER & THROTTLE',
-        instruction: 'Steer with WASD / Arrows. Hold SHIFT for Flank Boost (faster, louder).',
+        instruction: expect.stringContaining('↑ / ↓ change depth'),
       });
-      expect(tracker.update({ ...dive, player: { x: 1230 + direction * 50, y: 180 } }, false)).toMatchObject({
+      expect(tracker.update({ ...dive, player: { x: 1230 + direction * 50, y: 180, z: 20 } }, false)).toMatchObject({
         stepIndex: 1, completed: [true, false, false, false],
       });
     }
@@ -19,14 +19,14 @@ describe('MissionGuideTracker', () => {
 
   it('advances through ping and decoy to silent running, then only completes on extraction', () => {
     const tracker = new MissionGuideTracker();
-    let dive = { ...createDive(), player: { x: 130, y: 0 } };
+    let dive = { ...createDive(), player: { x: 130, y: 0, z: 0 } };
     expect(tracker.update(dive, false)).toMatchObject({ stepIndex: 1, title: 'ACTIVE SONAR' });
     dive = { ...dive, elapsedMs: 5000, pingUntilMs: 4500 };
     expect(tracker.update(dive, false)).toMatchObject({ stepIndex: 2, title: 'DECOY WHISPER' });
-    dive = { ...dive, echo: { x: 130, y: 0, expiresMs: 10_000 } };
+    dive = { ...dive, echo: { x: 130, y: 0, z: 0, expiresMs: 10_000 } };
     expect(tracker.update(dive, false)).toMatchObject({
       stepIndex: 3, title: 'SILENT RUNNING', completed: [true, true, true, false],
-      instruction: 'Use Thermal Plumes (-50% noise), O₂ Vents, Salvage Pods, Torpedoes [E] & Flares [Q] to reach Extraction (3,000m).',
+      instruction: expect.stringMatching(/Checkpoint Buoys.*Supply & O₂ Beacons.*Bio-Lock Iris/),
     });
     expect(tracker.update({ ...dive, echo: null, outcome: 'HULL_BREACH' }, false).allComplete).toBe(false);
     expect(tracker.update({ ...dive, echo: null, outcome: 'EXTRACTED' }, false)).toMatchObject({
@@ -41,7 +41,7 @@ describe('MissionGuideTracker', () => {
       'Press F (or whisper live) to drop an amber Decoy Echo & lure the Leviathan.'],
   ] as const)('describes the correct sonar and decoy inputs for live=%s', (live, ping, whisper) => {
     const tracker = new MissionGuideTracker();
-    const dive = { ...createDive(), player: { x: 50, y: 0 } };
+    const dive = { ...createDive(), player: { x: 50, y: 0, z: 0 } };
     expect(tracker.update(dive, live).instruction).toBe(ping);
     expect(tracker.update({ ...dive, pingUntilMs: 4000 }, live).instruction).toBe(whisper);
   });
@@ -49,12 +49,12 @@ describe('MissionGuideTracker', () => {
   it('credits early actions, keeps the first unfinished step active, and resets at a new spawn', () => {
     const tracker = new MissionGuideTracker();
     const dive = createDive();
-    const early = tracker.update({ ...dive, pingUntilMs: 4000, echo: { x: 0, y: 0, expiresMs: 5000 } }, false);
+    const early = tracker.update({ ...dive, pingUntilMs: 4000, echo: { x: 0, y: 0, z: 0, expiresMs: 5000 } }, false);
     expect(early).toMatchObject({ stepIndex: 0, completed: [false, true, true, false] });
-    expect(tracker.update({ ...dive, player: { x: 121, y: 0 } }, false)).toMatchObject({ stepIndex: 3 });
+    expect(tracker.update({ ...dive, player: { x: 121, y: 0, z: 0 } }, false)).toMatchObject({ stepIndex: 3 });
     expect(early.completed).toEqual([false, true, true, false]);
     tracker.reset(1230);
-    expect(tracker.update({ ...dive, player: { x: 1230, y: 90 } }, false)).toMatchObject({
+    expect(tracker.update({ ...dive, player: { x: 1230, y: 90, z: 0 } }, false)).toMatchObject({
       stepIndex: 0, completed: [false, false, false, false], allComplete: false,
     });
   });

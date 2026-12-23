@@ -10,12 +10,12 @@ export interface MissionGuideState {
 }
 
 const STEPS = [
-  ['STEER & THROTTLE', 'Steer with WASD / Arrows. Hold SHIFT for Flank Boost (faster, louder).'],
+  ['STEER & THROTTLE', 'W / S throttle · A / D steer · ↑ / ↓ change depth. Hold SHIFT to boost.'],
   ['ACTIVE SONAR', 'Press SPACE to fire a 3D sonar shockwave & reveal hidden mines & predator.',
     'Close eyes 0.5s or press SPACE to fire a 3D sonar shockwave & reveal mines.'],
   ['DECOY WHISPER', 'Press F (or whisper live) to drop an amber Decoy Echo & lure the Leviathan.',
     'Whisper aloud to drop an amber Decoy Echo & lure the Leviathan away.'],
-  ['SILENT RUNNING', 'Use Thermal Plumes (-50% noise), O₂ Vents, Salvage Pods, Torpedoes [E] & Flares [Q] to reach Extraction (3,000m).'],
+  ['SILENT RUNNING', 'Pass Checkpoint Buoys, restock at Supply & O₂ Beacons, and pilot through the Bio-Lock Iris to extraction.'],
 ] as const;
 
 export class MissionGuideTracker {

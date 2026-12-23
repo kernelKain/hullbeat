@@ -99,7 +99,7 @@ describe('diveComputer callouts', () => {
   it('calls out actual dive edges without repeating steady states', () => {
     const dive = createDive();
     expect(diveCallouts(dive, dive, true, false)).toEqual(['dive_start', 'sector_1']);
-    const approached = { ...dive, player: { x: 675, y: 0 } };
+    const approached = { ...dive, player: { x: 675, y: 0, z: 0 } };
     expect(diveCallouts(dive, approached, true, true)).toEqual(['gate_approach']);
     expect(diveCallouts(approached, approached, true, true)).toEqual([]);
     const change = { ...approached, sector: 2 as const, silentBallastActive: true, deadSilentActive: true, deepEchoPings: 1,

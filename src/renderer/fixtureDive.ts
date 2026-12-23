@@ -1,7 +1,6 @@
-import type { Point } from '../engine/predatorAi';
 import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
 import { ShutterDetector } from '../engine/shutterDetector';
-import { createDive, spawnCanyonPredator, stepDive, type DiveState } from '../engine/stealthEngine';
+import { createDive, spawnCanyonPredator, stepDive, type DiveMove, type DiveState } from '../engine/stealthEngine';
 import { MAX_TRACE_SAMPLES, type BiometricFrame } from '../shared/contracts';
 import type { DiveSession } from './liveDive';
 
@@ -82,7 +81,7 @@ export class FixtureDive implements DiveSession {
     this.shutter.update(frame);
     const dive = createDive(START_MS);
     const seed = sector === 2
-      ? { ...dive, sector, player: { x: 1230, y: 90 }, predator: spawnCanyonPredator(2), oxygen: 76, elapsedMs: 52_000 }
+      ? { ...dive, sector, player: { x: 1230, y: 90, z: 0 }, predator: spawnCanyonPredator(2), oxygen: 76, elapsedMs: 52_000 }
       : dive;
     this.view = { dive: seed, frame, deltaBpm: normalized.deltaBpm, cooldownMs: 0, timeMs: this.now };
     this.advance(this.now, IDLE);
@@ -116,17 +115,17 @@ export class FixtureDive implements DiveSession {
     }
   }
 
-  tick(dtMs: number, move: Point, boost = false): ConsoleFrame {
+  tick(dtMs: number, move: DiveMove, boost = false): ConsoleFrame {
     const until = this.now + dtMs;
     if (this.paused || this.view.dive.outcome || !Number.isFinite(until) || until <= this.now) return this.view;
-    if (move.x !== 0 || move.y !== 0) this.running = true;
+    if (move.x !== 0 || move.y !== 0 || move.ascend || move.dive) this.running = true;
     while (this.now < until && !this.view.dive.outcome) {
       this.advance(Math.min(until, this.now + 50), move, boost);
     }
     return this.view;
   }
 
-  private advance(nowMs: number, move: Point, boost = false) {
+  private advance(nowMs: number, move: DiveMove, boost = false) {
     this.now = nowMs;
     let { frame, dive, cooldownMs } = this.view;
     let pingFired = false;

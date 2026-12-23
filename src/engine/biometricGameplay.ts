@@ -1,12 +1,15 @@
 import type { ComposureGrade, SensorMode } from '../shared/contracts';
 import { roadFeatureY } from './canyonNetwork';
-import type { Point } from './predatorAi';
+import { centerY, type Point } from './predatorAi';
 
 export type BreathPhase = 'INHALE' | 'EXHALE' | 'STEADY';
 
 export interface ListeningGate {
   id: string;
   x: number;
+  apertureY: number;
+  apertureZ: number;
+  apertureRadius: number;
   syncProgress: number; // 0..1
   bypassProgress: number; // 0..1
   unlocked: boolean;
@@ -34,7 +37,6 @@ export interface BiometricWorldState {
   depthTrim: number; // -1..+1 (exhale sink .. inhale rise)
   oxygenRegenPerSec: number;
   ringMultiplier: number;
-  currentResistance: number; // 1 = full push, 0.25 = stabilized by Silent Ballast
   listeningGates: ListeningGate[];
   activeGateId: string | null;
   resonanceCaches: ResonanceCache[];
@@ -48,7 +50,7 @@ export interface BiometricWorldState {
 export interface BiometricStepInput {
   dtMs: number;
   nowMs: number;
-  player: Point;
+  player: Point & { z?: number };
   pushingForward?: boolean;
   boosting?: boolean;
   breathFresh?: boolean;
@@ -117,10 +119,12 @@ export function createBiometricWorld(): BiometricWorldState {
     depthTrim: 0,
     oxygenRegenPerSec: 0,
     ringMultiplier: 1,
-    currentResistance: 1,
     listeningGates: [760, 1740, 2680].map((x, idx) => ({
       id: `gate-${idx + 1}`,
       x,
+      apertureY: centerY(x),
+      apertureZ: 0,
+      apertureRadius: 20,
       syncProgress: 0,
       bypassProgress: 0,
       unlocked: false,
@@ -206,14 +210,12 @@ export function stepBiometricGameplay(
   const silentBallastActive = calmSync >= SILENT_BALLAST_THRESHOLD;
   const oxygenRegenPerSec = silentBallastActive ? 2.2 : 0;
   const ringMultiplier = silentBallastActive ? 0.65 : 1;
-  const currentResistance = silentBallastActive ? 0.25 : 1;
-
-  // 1. Abyssal Listening Gates
   let listeningGates = state.listeningGates;
   let activeGateId: string | null = null;
   let gateAlarmUntilMs = state.gateAlarmUntilMs;
   let lastGateUnlockMs = state.lastGateUnlockMs;
-  const calmEnoughForGate = pulseCalm || calmSync >= 0.55 || (input.deltaBpm === null && breathCalm);
+  const calmEnoughForGate = !input.talking && !input.boosting && !input.noisy
+    && (pulseCalm || breathCalm || calmSync >= 0.55);
 
   for (let i = 0; i < listeningGates.length; i += 1) {
     const gate = listeningGates[i]!;
@@ -226,8 +228,8 @@ export function stepBiometricGameplay(
       let unlocked: boolean = gate.unlocked;
       let alarmTriggered: boolean = gate.alarmTriggered;
 
-      if (calmEnoughForGate) {
-        syncProgress = clamp(syncProgress + GATE_SYNC_RATE * dt, 0, 1);
+      if (deadSilentActive || calmEnoughForGate) {
+        syncProgress = deadSilentActive ? 1 : clamp(syncProgress + GATE_SYNC_RATE * dt, 0, 1);
         bypassProgress = clamp(bypassProgress - 0.5 * dt, 0, 1);
         if (syncProgress >= 1) {
           unlocked = true;
@@ -235,7 +237,8 @@ export function stepBiometricGameplay(
         }
       } else {
         syncProgress = clamp(syncProgress - 0.14 * dt, 0, 1);
-        if (input.pushingForward && distAhead <= GATE_BLOCK_OFFSET + 8) {
+        const aligned = Math.hypot(input.player.y - gate.apertureY, (input.player.z ?? 0) - gate.apertureZ) < gate.apertureRadius;
+        if (aligned && input.pushingForward && distAhead <= GATE_BLOCK_OFFSET + 8) {
           bypassProgress = clamp(bypassProgress + GATE_BYPASS_RATE * dt, 0, 1);
           if (bypassProgress >= 1) {
             unlocked = true;
@@ -291,7 +294,6 @@ export function stepBiometricGameplay(
     depthTrim,
     oxygenRegenPerSec,
     ringMultiplier,
-    currentResistance,
     listeningGates,
     activeGateId,
     resonanceCaches,

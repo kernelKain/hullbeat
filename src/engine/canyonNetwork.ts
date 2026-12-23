@@ -44,7 +44,7 @@ function makeFork(sector: Sector, startX: number, endX: number, north: string, s
 
 export const CANYON_FORKS: readonly CanyonFork[] = [
   makeFork(1, 340, 720, 'KELP SANCTUARY', 'SMUGGLER TRENCH'),
-  makeFork(2, 1260, 1680, 'FREIGHTER GRAVEYARD', 'THERMAL SHORTCUT'),
+  makeFork(2, 1260, 1680, 'FREIGHTER GRAVEYARD', 'WRECK BYPASS'),
   makeFork(3, 2160, 2580, 'OBSIDIAN ARCHWAY', 'MAGMA RAVINE'),
 ];
 

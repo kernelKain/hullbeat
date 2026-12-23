@@ -16,6 +16,13 @@ describe('FixtureDive', () => {
     expect(after.timeMs).toBeGreaterThan(before.timeMs);
   });
 
+  it('starts the fixture when the only control pressed is ascend', () => {
+    const run = new FixtureDive();
+    const raised = run.tick(150, { ...idle, ascend: true });
+    expect(raised.dive.player.z).toBeGreaterThan(0);
+    expect(raised.dive.player.x).toBe(1230);
+  });
+
   it('starts a whisper at the pre-move position and holds the predator target while moving', () => {
     const run = new FixtureDive(2);
     const initial = run.tick(16, idle);
@@ -26,7 +33,7 @@ describe('FixtureDive', () => {
     expect(lure.dive.predator.state).toBe('INVESTIGATE_ECHO');
     const moving = run.tick(300, forward);
     expect(moving.dive.echo).toEqual(lure.dive.echo);
-    expect(moving.dive.predator.target).toEqual(initial.dive.player);
+    expect(moving.dive.predator.target).toEqual({ x: initial.dive.player.x, y: initial.dive.player.y });
   });
 
   it('ends speech after one second without removing the echo', () => {

@@ -33,9 +33,79 @@ function input(nowMs: number, overrides: Partial<DiveInput> = {}): DiveInput {
 }
 
 describe('stealth engine', () => {
+  it('accelerates in altitude independently, drags to a stop, and clamps at both depth limits', () => {
+    const rising = stepDive(createDive(), input(150, { move: { x: 0, y: 0, ascend: true } }));
+    expect(rising.player.z).toBeGreaterThan(0);
+    expect(rising.player.z).toBeLessThan(2);
+    expect(rising.player.x).toBe(0);
+    expect(rising.pitchRad).toBeGreaterThan(0);
+    const coasting = stepDive(rising, input(250));
+    expect(coasting.player.z).toBeGreaterThan(rising.player.z);
+    expect(coasting.verticalVelocity).toBeLessThan(rising.verticalVelocity);
+    let state = coasting;
+    for (let t = 350; t <= 2750; t += 100) state = stepDive(state, input(t, { move: { x: 0, y: 0, ascend: true } }));
+    expect(state.player.z).toBe(22);
+    expect(state.verticalVelocity).toBe(0);
+    for (let t = 2850; t <= 6650; t += 100) state = stepDive(state, input(t, { move: { x: 0, y: 0, dive: true } }));
+    expect(state.player.z).toBe(-16);
+    expect(state.verticalVelocity).toBe(0);
+  });
+
+  it('clears seabed mines only with vertical clearance', () => {
+    const start = createDive();
+    const mine = { id: 'depth-mine', x: 70, y: 0, z: -10, radius: 12, triggered: false };
+    const run = (z: number) => stepDive({ ...start, mines: [mine], player: { x: 20, y: 0, z } },
+      input(1100, { move: { x: 1, y: 0 } }));
+    expect(run(10)).toMatchObject({ hull: 3, mines: [{ triggered: false }] });
+    expect(run(-10)).toMatchObject({ hull: 2, mines: [{ triggered: true }] });
+  });
+
+  it('slides against an overhead arch at beam height but permits passage below it', () => {
+    const arch = { id: 'test-arch', x: 85, y: 0, z: 14, radius: 18, kind: 'ARCH' as const };
+    const run = (z: number) => stepDive({ ...createDive(), rockPillars: [arch], player: { x: 30, y: 0, z } },
+      input(1150, { move: { x: 1, y: 0 } }));
+    expect(run(-8).player.x).toBeGreaterThan(arch.x);
+    expect(run(14).player.x).toBeLessThan(arch.x - arch.radius);
+  });
+
+  it('saves supplies at the latest buoy and restores that position once after a hull breach', () => {
+    const begin = createDive();
+    expect(begin.checkpointBuoys).toHaveLength(2);
+    const [first, second] = begin.checkpointBuoys;
+    const arrive = (state: DiveState, buoy: NonNullable<typeof first>, nowMs: number) => stepDive({
+      ...state, sector: sectorAt(buoy.x), predator: spawnPredator(sectorAt(buoy.x)),
+      player: { x: buoy.x - 6, y: buoy.y, z: buoy.z },
+    }, input(nowMs, { move: { x: 1, y: 0 } }));
+    const savedFirst = arrive({ ...begin, oxygen: 84, torpedoAmmo: 1, flareCharges: 1, flareCooldownMs: 3000, hull: 2 }, first!, 50);
+    const saved = arrive(savedFirst, second!, 100);
+    expect(savedFirst.checkpoint?.id).toBe(first!.id);
+    expect(saved.checkpoint).toMatchObject({
+      id: second!.id, player: { x: second!.x, y: second!.y, z: second!.z },
+      torpedoAmmo: 1, flareCharges: 1, hull: 2, oxygen: saved.oxygen,
+    });
+    const breached = { x: 2500, y: 500, z: 12 };
+    const retried = stepDive({ ...saved, hull: 1, oxygen: 23, torpedoAmmo: 0, player: breached }, input(150));
+    expect(retried).toMatchObject({
+      player: saved.checkpoint!.player, hull: 2, torpedoAmmo: 1, oxygen: saved.oxygen,
+      checkpointRetries: 0, status: 'ACTIVE_DIVE', outcome: null, verticalVelocity: 0,
+    });
+    expect(stepDive({ ...retried, player: breached }, input(200))).toMatchObject({ outcome: 'HULL_BREACH', hull: 0 });
+  });
+
+  it('permits passage through an open iris but not through the surrounding bulkhead', () => {
+    const start = createDive();
+    const gate = start.listeningGates[0]!;
+    const listeningGates = [{ ...gate, unlocked: true }];
+    const cross = (side: number) => stepDive({
+      ...start, listeningGates, player: { x: gate.x - 22, y: gate.apertureY + side, z: gate.apertureZ },
+    }, input(850, { move: { x: 1, y: 0 } }));
+    expect(cross(0).player.x).toBeGreaterThan(gate.x);
+    expect(cross(35).player.x).toBeLessThan(gate.x);
+  });
+
   it('uses the 10m signature and drops a hunting contact at the cost of 2.4× oxygen', () => {
     const start: DiveState = {
-      ...createDive(), player: { x: 242, y: 20 }, oxygen: 70,
+      ...createDive(), player: { x: 242, y: 20, z: 0 }, oxygen: 70,
       predator: { ...spawnPredator(1), x: 280, y: 20, state: 'HUNT', target: { x: 242, y: 20 } },
       breathHoldArmed: true, flatBreathMs: 2150,
     };
@@ -97,9 +167,12 @@ describe('stealth engine', () => {
       counts[sectorAt(mine.x) - 1]!++;
       return counts;
     }, [0, 0, 0])).toEqual([2, 3, 4]);
-    expect(world.oxygenVents).toHaveLength(4);
-    expect(world.thermalPlumes).toHaveLength(4);
-    const features = [...world.mines, ...world.oxygenVents, ...world.thermalPlumes];
+    expect(world.supplyBeacons).toHaveLength(5);
+    expect(world).not.toHaveProperty('thermalPlumes');
+    expect(world).not.toHaveProperty('currents');
+    expect(world).not.toHaveProperty('oxygenVents');
+    expect(world).not.toHaveProperty('salvagePods');
+    const features = [...world.mines, ...world.supplyBeacons, ...world.checkpointBuoys];
     expect(new Set(features.map(({ id }) => id)).size).toBe(features.length);
     for (const { x, y, radius } of features) {
       expect(x - radius - 8).toBeGreaterThanOrEqual(240);
@@ -110,51 +183,35 @@ describe('stealth engine', () => {
         expect(Math.hypot(x - mine.x, centerY(x) - mine.y)).toBeGreaterThan(mine.radius + 8);
       }
     }
-    for (const { x, y } of world.oxygenVents) {
-      expect(Math.abs(y - centerY(x))).toBeGreaterThanOrEqual(45);
-      expect(Math.abs(y - centerY(x))).toBeLessThanOrEqual(65);
-    }
-    for (const plume of world.thermalPlumes) expect(plume.radius).toBe(58);
+    expect(new Set(world.mines.map(mine => mine.z))).toEqual(new Set([-10, 12]));
   });
 
-  it('collects an oxygen vent once at contact, adds 25 oxygen and caps it at 100', () => {
-    const vent = Object.freeze({ id: 'vent', x: 80, y: 0, radius: 12, collected: false });
-    const start = { ...createDive(), player: { x: 60, y: 0 }, oxygen: 64, oxygenVents: [vent] };
+  it('collects a Supply & O₂ Beacon once, restoring oxygen, hull and one torpedo up to capacity', () => {
+    const beacon = Object.freeze({ id: 'supply', x: 80, y: 0, radius: 12, collected: false });
+    const start = { ...createDive(), player: { x: 60, y: 0, z: 0 }, oxygen: 64, hull: 1, torpedoAmmo: 1, supplyBeacons: [beacon] };
     const picked = stepDive(start, input(50));
-    expect(picked).toMatchObject({ lastPickupMs: 50, oxygenVents: [{ collected: true }] });
-    expect(picked.oxygen).toBeCloseTo(89 - 0.54 * 0.05);
-    expect(start.oxygenVents[0]?.collected).toBe(false);
+    expect(picked).toMatchObject({ lastSupplyMs: 50, supplyBeacons: [{ collected: true }], hull: 2, torpedoAmmo: 2 });
+    expect(picked.oxygen).toBeCloseTo(94 - 0.54 * 0.05);
+    expect(start.supplyBeacons[0]?.collected).toBe(false);
     const again = stepDive(picked, input(100));
-    expect(again.lastPickupMs).toBe(50);
+    expect(again).toMatchObject({ lastSupplyMs: 50, hull: 2, torpedoAmmo: 2 });
     expect(again.oxygen).toBeCloseTo(picked.oxygen - 0.54 * 0.05);
-    expect(stepDive({ ...start, oxygen: 91 }, input(50)).oxygen).toBe(100);
-  });
-
-  it('attenuates the signature only inside a thermal plume, applying the minimum after masking', () => {
-    const sensor = sample(50, { deltaBpm: 18 });
-    const plume = { id: 'plume', x: 130, y: 0, radius: 58 };
-    const start = { ...createDive(), player: { x: 71, y: 0 }, thermalPlumes: [plume] };
-    expect(stepDive(start, input(50, { sensor }))).toMatchObject({ inThermalPlume: false, ringR: 84 });
-    const move = { x: 1, y: 0 };
-    const entered = stepDive(start, input(50, { sensor, move }));
-    expect(entered).toMatchObject({ inThermalPlume: true, ringR: 42 });
-    expect(stepDive(entered, input(100))).toMatchObject({ inThermalPlume: true, ringR: 18 });
-    expect(stepDive(start, input(50, { sensor, move, boost: true }))).toMatchObject({ inThermalPlume: true, ringR: 61 });
-    expect(stepDive(entered, input(100, { move: { x: -1, y: 0 } }))).toMatchObject({ inThermalPlume: false, ringR: 30 });
+    expect(stepDive({ ...start, oxygen: 91, hull: 3, torpedoAmmo: 3 }, input(50)))
+      .toMatchObject({ oxygen: 100, hull: 3, torpedoAmmo: 3 });
   });
 
   it('triggers each touched mine only once and breaches when the third plate is lost', () => {
-    const mines = [100, 120, 140].map((x) => Object.freeze({ id: `mine-${x}`, x, y: 0, radius: 10, triggered: false }));
-    let state: DiveState = { ...createDive(), mines, player: { x: 82, y: 0 } };
+    const mines = [100, 120, 140].map((x) => Object.freeze({ id: `mine-${x}`, x, y: 0, z: 0, radius: 10, triggered: false }));
+    let state: DiveState = { ...createDive(), mines, player: { x: 82, y: 0, z: 0 } };
     expect(state).toMatchObject({ hull: 3, maxHull: 3, hullFlashUntilMs: 0 });
     state = stepDive(state, input(50));
     expect(state).toMatchObject({ hull: 2, hullFlashUntilMs: 1250, outcome: null });
     expect(state.mines.map(({ triggered }) => triggered)).toEqual([true, false, false]);
     state = stepDive(state, input(100));
     expect(state).toMatchObject({ hull: 2, hullFlashUntilMs: 1250 });
-    state = stepDive({ ...state, player: { x: 102, y: 0 } }, input(150));
+    state = stepDive({ ...state, player: { x: 102, y: 0, z: 0 } }, input(150));
     expect(state).toMatchObject({ hull: 1, hullFlashUntilMs: 1350, outcome: null });
-    state = stepDive({ ...state, player: { x: 122, y: 0 } }, input(200));
+    state = stepDive({ ...state, player: { x: 122, y: 0, z: 0 } }, input(200));
     expect(state).toMatchObject({ hull: 0, hullFlashUntilMs: 1400, outcome: 'HULL_BREACH', status: 'DEBRIEF' });
     expect(state.mines.every(({ triggered }) => triggered)).toBe(true);
     expect(mines.every(({ triggered }) => !triggered)).toBe(true);
@@ -163,7 +220,7 @@ describe('stealth engine', () => {
   it('sets sector boundaries facing positive x and spawns the next sector predator', () => {
     expect([sectorAt(999), sectorAt(1000), sectorAt(2000)]).toEqual([1, 2, 3]);
     expect([halfWidth(1), halfWidth(2), halfWidth(3)]).toEqual([150, 125, 85]);
-    const start = { ...createDive(), player: { x: 999, y: 0 } };
+    const start = { ...createDive(), player: { x: 999, y: 0, z: 0 } };
     const moved = stepDive(start, input(50, { move: { x: 1, y: 0 } }));
     expect(moved.sector).toBe(2);
     expect(moved.predator.state).toBe('PATROL');
@@ -173,7 +230,7 @@ describe('stealth engine', () => {
 
   it('allows the widened north road and records its identity for the radar', () => {
     const x = 2360;
-    const start = { ...createDive(), sector: 3 as const, player: { x, y: centerY(x) - 150 }, predator: spawnPredator(3) };
+    const start = { ...createDive(), sector: 3 as const, player: { x, y: centerY(x) - 150, z: 0 }, predator: spawnPredator(3) };
     const next = stepDive(start, input(50));
     expect(next).toMatchObject({
       status: 'ACTIVE_DIVE', hull: 3, player: start.player, activeRoad: { side: 'NORTH', name: 'OBSIDIAN ARCHWAY' },
@@ -183,23 +240,21 @@ describe('stealth engine', () => {
   it('slides a steering submarine along its side of a seamount without losing hull plates', () => {
     const x = 530;
     const edge = canyonBoundsAt(x).island!.minY;
-    const start = { ...createDive(), player: { x, y: edge - 9 }, velocity: { x: 12, y: 68 } };
+    const start = { ...createDive(), player: { x, y: edge - 9, z: 0 }, velocity: { x: 12, y: 68 } };
     const next = stepDive(start, input(50, { move: { x: 1, y: 1 } }));
     expect(next).toMatchObject({ status: 'ACTIVE_DIVE', hull: 3, activeRoad: { side: 'NORTH' } });
     expect(next.player.x).toBeGreaterThan(x);
     expect(isInsideCanyon(next.player.x, next.player.y, 8)).toBe(true);
   });
 
-  it('places pickups and current zones in water and gives the forks distinct rewards', () => {
+  it('places supply beacons and vaults in water and gives both roads rewards', () => {
     const world = createDive();
     const route = ({ x, y }: { x: number; y: number }) => activeRoadAt(x, y)?.side;
-    for (const feature of [...world.salvagePods, ...world.resonanceCaches, ...world.currents]) {
+    for (const feature of [...world.supplyBeacons, ...world.resonanceCaches]) {
       expect(isInsideCanyon(feature.x, feature.y, feature.radius)).toBe(true);
     }
-    expect(world.salvagePods.map(route)).toEqual(['SOUTH', 'NORTH', 'SOUTH']);
-    expect(route(world.oxygenVents[0]!)).toBe('NORTH');
+    expect(world.supplyBeacons.map(route)).toEqual(['NORTH', 'SOUTH', 'NORTH', 'SOUTH', 'SOUTH']);
     expect(route(world.resonanceCaches[0]!)).toBe('SOUTH');
-    expect(route(world.currents[1]!)).toBe('SOUTH');
   });
 
   it('increases oxygen burn with breath-difference variance, not steady trace slope', () => {
@@ -281,14 +336,14 @@ describe('stealth engine', () => {
   });
 
   it('places a whisper at its pre-move position and expires it after 5 simulated seconds', () => {
-    const origin = { x: CANYON_FORKS[0]!.startX - 15, y: -10 };
+    const origin = { x: CANYON_FORKS[0]!.startX - 15, y: -10, z: 7 };
     const start = { ...createDive(), player: origin, predator: { ...spawnPredator(1), x: origin.x + 225, y: 0 } };
     const whisper = sample(100, { deltaBpm: 12, whisperStarted: true, respiratoryLockPaused: true });
     let dive = stepDive(start, input(100, { move: { x: 1, y: 0 }, sensor: whisper }));
     const echo = { ...origin, expiresMs: 5100 };
     expect(dive.player.x).toBeGreaterThan(origin.x);
     expect(dive.echo).toEqual(echo);
-    expect(dive.predator.target).toEqual(origin);
+    expect(dive.predator.target).toEqual({ x: origin.x, y: origin.y });
     expect(dive.predator.loudMs).toBe(50);
     dive = stepDive(dive, input(150, { sensor: whisper }));
     expect(dive.echo).toEqual(echo);
@@ -326,7 +381,7 @@ describe('stealth engine', () => {
 
   it('checks wall and predator contact before extraction, and freezes debrief until restart', () => {
     const start = createDive();
-    const wall = stepDive({ ...start, sector: 3, player: { x: 2999, y: 100 }, predator: spawnPredator(3) },
+    const wall = stepDive({ ...start, sector: 3, player: { x: 2999, y: 100, z: 0 }, predator: spawnPredator(3) },
       input(50, { move: { x: 1, y: 0 } }));
     const collision = stepDive({ ...start, predator: { ...start.predator, x: 0, y: 18 } }, input(0));
 
@@ -350,7 +405,7 @@ describe('stealth engine', () => {
   });
 
   it('requires steering in the final sector', () => {
-    let state: DiveState = { ...createDive(), sector: 3, player: { x: 2000, y: 0 }, predator: spawnPredator(3) };
+    let state: DiveState = { ...createDive(), sector: 3, player: { x: 2000, y: 0, z: 0 }, predator: spawnPredator(3) };
     for (let t = 50; t <= 130_000 && !state.outcome; t += 50) {
       state = stepDive(state, input(t, { move: { x: 1, y: 0 } }));
     }
@@ -360,7 +415,7 @@ describe('stealth engine', () => {
 
   it('keeps the predator inside the tightest canyon for a patrol cycle', () => {
     let state: ReturnType<typeof createDive> = {
-      ...createDive(), player: { x: 2000, y: 0 }, sector: 3, predator: spawnPredator(3),
+      ...createDive(), player: { x: 2000, y: 0, z: 0 }, sector: 3, predator: spawnPredator(3),
     };
     for (let t = 50; t <= 24_000; t += 50) {
       state = stepDive(state, input(t));
@@ -370,13 +425,14 @@ describe('stealth engine', () => {
     expect(state.status).toBe('ACTIVE_DIVE');
   });
 
-  it.each([0, -30])('allows calm extraction at centerline offset %im in 45–65 seconds without touching a mine', (offset) => {
+  it.each([0, -30])('allows calm extraction at centerline offset %im via each iris in 45–65 seconds without touching a mine', (offset) => {
     let state = createDive();
     const sectors = new Set<Sector>([state.sector]);
     for (let t = 50; t <= 65_000 && state.status === 'ACTIVE_DIVE'; t += 50) {
       const { x, y } = state.player;
-      const slope = 0.56549 * Math.cos(x * Math.PI / 500);
-      const routeY = centerY(x) + offset;
+      const iris = state.listeningGates.find(gate => gate.x - x <= 54 && gate.x - x >= -23);
+      const slope = iris ? 0 : 0.56549 * Math.cos(x * Math.PI / 500);
+      const routeY = iris?.apertureY ?? centerY(x) + offset;
       state = stepDive(state, input(t, { move: { x: 1, y: slope + (routeY - y) / 35 } }));
       sectors.add(state.sector);
     }
@@ -429,8 +485,8 @@ describe('stealth engine', () => {
   });
 
   it('destroys tethered sea mines permanently with a torpedo and emits MINE_BLAST', () => {
-    const mine = { id: 'mine-test', x: 80, y: 0, radius: 18, triggered: false };
-    let state = { ...createDive(), mines: [mine], player: { x: 10, y: 0 } };
+    const mine = { id: 'mine-test', x: 80, y: 0, z: 0, radius: 18, triggered: false };
+    let state = { ...createDive(), mines: [mine], player: { x: 10, y: 0, z: 0 } };
     state = stepDive(state, input(50, { fireTorpedo: true }));
     for (let t = 100; t <= 450; t += 50) state = stepDive(state, input(t));
     expect(state.mines[0]?.triggered).toBe(true);
@@ -443,7 +499,7 @@ describe('stealth engine', () => {
   it('stuns and knocks back the Leviathan (+95m, 7s RETREAT) on torpedo hit', () => {
     let state: DiveState = {
       ...createDive(),
-      player: { x: 200, y: 0 },
+      player: { x: 200, y: 0, z: 0 },
       predator: { ...spawnPredator(1), x: 290, y: 0, state: 'HUNT' as const, target: { x: 200, y: 0 } },
     };
     state = stepDive(state, input(50, { fireTorpedo: true }));
@@ -475,24 +531,10 @@ describe('stealth engine', () => {
     expect(recharged.flareCooldownMs).toBe(0);
   });
 
-  it('includes 3 deterministic salvage pods that restore +1 hull and +1 torpedo once', () => {
-    const world = createWorldFeatures();
-    expect(world.salvagePods).toHaveLength(3);
-    const pod = { id: 'salvage-test', x: 50, y: 0, radius: 18, collected: false };
-    const damaged = { ...createDive(), player: { x: 40, y: 0 }, hull: 1, torpedoAmmo: 1, salvagePods: [pod] };
-    const picked = stepDive(damaged, input(50));
-    expect(picked.hull).toBe(2);
-    expect(picked.torpedoAmmo).toBe(2);
-    expect(picked.salvageCollected).toBe(1);
-    expect(picked.salvagePods[0]?.collected).toBe(true);
-    const again = stepDive(picked, input(100));
-    expect(again.hull).toBe(2);
-    expect(again.torpedoAmmo).toBe(2);
-  });
-  it("populates deterministic interior rock pillars/arches and hydrothermal cross-currents across all 3 sectors", () => {
+  it('populates deterministic interior rock pillars and overhead arches across all 3 sectors', () => {
     const world = createWorldFeatures();
     expect(world.rockPillars.length).toBeGreaterThanOrEqual(9);
-    expect(world.currents).toHaveLength(3);
+    expect(world.rockPillars.filter(pillar => pillar.kind === 'ARCH').map(({ z }) => z)).toEqual([14, 14, 14]);
     for (const pillar of world.rockPillars) {
       expect(isInsideCanyon(pillar.x, pillar.y, pillar.radius)).toBe(true);
     }
@@ -500,7 +542,7 @@ describe('stealth engine', () => {
 
   it("slides smoothly around solid rock pillars and tracks smooth heading and bank angles", () => {
     const pillar = { id: "test-spire", x: 120, y: 0, radius: 22, kind: "SPIRE" as const };
-    let state: DiveState = { ...createDive(), rockPillars: [pillar], player: { x: 82, y: 12 } };
+    let state: DiveState = { ...createDive(), rockPillars: [pillar], player: { x: 82, y: 12, z: 0 } };
     for (let t = 50; t <= 500; t += 50) {
       state = stepDive(state, input(t, { move: { x: 1, y: 0.4 } }));
     }
@@ -510,15 +552,4 @@ describe('stealth engine', () => {
     expect(Math.abs(state.bankRad)).toBeGreaterThan(0.01);
   });
 
-  it("applies hydrothermal cross-currents laterally and dampens drift by 75% under Silent Ballast", () => {
-    const current = { id: "cur-test", x: 100, y: 0, radius: 70, pushY: 42 };
-    const base = { ...createDive(), currents: [current], player: { x: 100, y: 0 } };
-    const unstabilized = stepDive(base, input(500, { move: { x: 0, y: 0 } }));
-    const stabilized = stepDive(
-      { ...base, calmSync: 0.9, silentBallastActive: true },
-      input(500, { move: { x: 0, y: 0 }, breathBpm: 12, breathTrace: [0, 0.3, 0.6, 0.9] }),
-    );
-    expect(unstabilized.player.y).toBeGreaterThan(5);
-    expect(stabilized.player.y).toBeLessThan(unstabilized.player.y * 0.4);
-  });
 });

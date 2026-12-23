@@ -33,9 +33,9 @@ describe('diveRecorder', () => {
 
   it('downsamples on elapsed dive time and keeps only rounded numeric summaries', () => {
     const recorder = new DiveRecorder('2026-12-23T01:00:00.000Z');
-    recorder.record(view(0, { player: { x: 1.002, y: -9.657 }, predator: spawnPredator(1) }));
+    recorder.record(view(0, { player: { x: 1.002, y: -9.657, z: 0 }, predator: spawnPredator(1) }));
     recorder.record(view(499, { sector: 3 }, 15.123));
-    const later = view(500, { sector: 2, player: { x: 10, y: 60 } }, null);
+    const later = view(500, { sector: 2, player: { x: 10, y: 60, z: 0 } }, null);
     later.frame.breathTrace = [];
     later.frame.pulseBpm = NaN;
     recorder.record(later);
@@ -63,7 +63,7 @@ describe('diveRecorder', () => {
 
   it('latches event edges and uses the echo location and a five-second close-call cooldown', () => {
     const recorder = new DiveRecorder();
-    const echo = { x: 31, y: 23, expiresMs: 6100 };
+    const echo = { x: 31, y: 23, z: 0, expiresMs: 6100 };
     const predator = { ...createDive().predator, x: 20, y: 9 };
     const first = view(1100, { echo, pingUntilMs: 5100, predator });
     first.frame.sensorMode = 'PULSE_ACOUSTIC_DEGRADED';

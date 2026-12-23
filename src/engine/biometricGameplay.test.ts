@@ -14,6 +14,30 @@ const holdInput: BiometricStepInput = {
 };
 
 describe('biometricGameplay', () => {
+  it('defines a 40m Bio-Lock aperture and shows progress before unsealing on calm breathing', () => {
+    let world = createBiometricWorld();
+    const gate = world.listeningGates[0]!;
+    expect(gate).toMatchObject({ apertureRadius: 20, apertureY: expect.any(Number), apertureZ: 0 });
+    const breathing = {
+      ...holdInput, dtMs: 100, player: { x: gate.x - 35, y: gate.apertureY, z: gate.apertureZ },
+      breathTrace: [0.1, 0.2, 0.1, 0.2, 0.1, 0.2], deltaBpm: 12,
+    };
+    for (let t = 100; t <= 1000; t += 100) world = stepBiometricGameplay(world, { ...breathing, nowMs: t });
+    expect(world.listeningGates[0]!.syncProgress).toBeCloseTo(0.4);
+    expect(world.listeningGates[0]!.unlocked).toBe(false);
+    for (let t = 1100; t <= 2500; t += 100) world = stepBiometricGameplay(world, { ...breathing, nowMs: t });
+    expect(world.listeningGates[0]).toMatchObject({ syncProgress: 1, unlocked: true, alarmTriggered: false });
+  });
+
+  it('silently opens an iris when a valid hold engages Dead Silent', () => {
+    const start = createBiometricWorld();
+    const gate = start.listeningGates[0]!;
+    const world = stepBiometricGameplay({ ...start, breathHoldArmed: true, flatBreathMs: 2150 },
+      { ...holdInput, nowMs: 2200, player: { x: gate.x - 14, y: gate.apertureY, z: gate.apertureZ } });
+    expect(world.deadSilentActive).toBe(true);
+    expect(world.listeningGates[0]).toMatchObject({ syncProgress: 1, unlocked: true, alarmTriggered: false });
+  });
+
   it('arms on real chest motion, activates after 2.2s and caps each hold at 6.5s', () => {
     let world = stepBiometricGameplay(createBiometricWorld(), { ...holdInput, breathTrace: [0, .1, .3, .4, .5, .6] });
     for (let t = 50; t <= 2150; t += 50) world = stepBiometricGameplay(world, { ...holdInput, nowMs: t });
@@ -69,7 +93,7 @@ describe('biometricGameplay', () => {
     expect(world.depthTrim).toBeGreaterThan(0);
   });
 
-  it('locks Abyssal Listening Gate until player holds calm pulse or steady breath for 2.5s', () => {
+  it('keeps the Bio-Lock Iris closed until a calm pulse or steady breath holds for 2.5s', () => {
     let world = createBiometricWorld();
     const gate = world.listeningGates[0]!;
     // Approach with elevated pulse (+18 BPM) and ragged breathing -> stays locked
@@ -98,7 +122,7 @@ describe('biometricGameplay', () => {
     const gate = world.listeningGates[0]!;
     for (let t = 0; t < 1400; t += 100) {
       world = stepBiometricGameplay(world, {
-        dtMs: 100, nowMs: t, player: { x: gate.x - 10, y: 0 },
+        dtMs: 100, nowMs: t, player: { x: gate.x - 10, y: gate.apertureY },
         pushingForward: true,
         deltaBpm: 18, breathBpm: 24, breathStd: 1.5, breathTrace: [0, 1, -1, 1],
         sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,

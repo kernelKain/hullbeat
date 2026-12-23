@@ -490,35 +490,25 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
   const detailed = w >= 660 && h >= 300;
   ctx.save();
   ctx.lineWidth = 1;
-  for (const plume of dive.thermalPlumes) {
-    const x = p.x(plume.x), y = p.y(plume.y), radius = plume.radius * p.scale;
-    if (!inView(x, y, radius)) continue;
-    const cloaked = Math.hypot(dive.player.x - plume.x, dive.player.y - plume.y) <= plume.radius;
-    circle(ctx, x, y, radius);
-    ctx.fillStyle = cloaked ? '#68f1ea30' : '#5fae9124';
-    ctx.fill();
-    ctx.strokeStyle = cloaked ? '#7cf4eb' : '#6ec7a5a0';
-    ctx.setLineDash([3, 4]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    circle(ctx, x, y, Math.max(2, radius * 0.4));
-    ctx.stroke();
-    if (detailed) label(ctx, cloaked ? 'THERMAL COVER' : 'THERMAL PLUME', x + 10, y + 12, '#9be4cb');
-  }
-  for (const vent of dive.oxygenVents) {
-    const x = p.x(vent.x), y = p.y(vent.y);
+  for (const beacon of dive.supplyBeacons) {
+    if (beacon.collected) continue;
+    const x = p.x(beacon.x), y = p.y(beacon.y);
     if (!inView(x, y, 12)) continue;
-    const color = vent.collected ? '#436b64' : '#83f4ff';
-    ctx.strokeStyle = color;
-    circle(ctx, x, y, Math.max(5, vent.radius * p.scale));
+    ctx.strokeStyle = '#83f4ff';
+    ctx.strokeRect(x - 5, y - 5, 10, 10);
+    line(ctx, x - 3, y, x + 3, y);
+    line(ctx, x, y - 3, x, y + 3);
+    if (detailed) label(ctx, 'SUPPLY & O₂', x + 9, y - 7, '#83f4ff');
+  }
+  for (const buoy of dive.checkpointBuoys) {
+    const x = p.x(buoy.x), y = p.y(buoy.y);
+    if (!inView(x, y, 14)) continue;
+    const ink = dive.checkpoint?.id === buoy.id ? '#70ffa6' : '#ffcf79';
+    ctx.strokeStyle = ink;
+    circle(ctx, x, y, 7);
     ctx.stroke();
-    if (!vent.collected) {
-      ctx.beginPath();
-      ctx.moveTo(x - 3, y); ctx.lineTo(x + 3, y);
-      ctx.moveTo(x, y - 3); ctx.lineTo(x, y + 3);
-      ctx.stroke();
-    }
-    if (detailed) label(ctx, vent.collected ? 'VENT DEPLETED' : 'O₂ +25', x + 11, y - 7, color);
+    line(ctx, x - 3, y, x + 3, y);
+    if (detailed) label(ctx, 'CHECKPOINT', x + 10, y - 7, ink);
   }
   for (const mine of dive.mines) {
     if (mine.triggered) continue;
@@ -537,18 +527,7 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
     ctx.setLineDash([2, 2]);
     line(ctx, x, y + size, x, y + r + 5);
     ctx.setLineDash([]);
-    if (detailed && ping > 0) label(ctx, 'TETHERED MINE', x + r + 5, y + 4, '#ff9389');
-  }
-  for (const cur of dive.currents) {
-    const x = p.x(cur.x), y = p.y(cur.y), r = cur.radius * p.scale;
-    if (!inView(x, y, r)) continue;
-    ctx.strokeStyle = '#5ce8ff45';
-    ctx.setLineDash([4, 4]);
-    circle(ctx, x, y, r);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    const dir = Math.sign(cur.pushY) * Math.min(18, r * 0.45);
-    arrow(ctx, { x, y: y - dir }, { x, y: y + dir }, '#7cefff80');
+    if (detailed && ping > 0) label(ctx, `MINE ${mine.z > 0 ? '+' : ''}${mine.z}m`, x + r + 5, y + 4, '#ff9389');
   }
   for (const pillar of dive.rockPillars) {
     const x = p.x(pillar.x), y = p.y(pillar.y), r = Math.max(4, pillar.radius * p.scale);
@@ -573,13 +552,17 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
     const { minY, maxY } = canyonBoundsAt(gate.x);
     const top = p.y(minY);
     const bot = p.y(maxY);
-    ctx.strokeStyle = gate.unlocked ? '#4dffb888' : gate.syncProgress > 0.35 ? '#ffb84d' : '#ff5560';
-    ctx.lineWidth = gate.unlocked ? 1 : 2;
-    ctx.setLineDash(gate.unlocked ? [4, 6] : []);
-    line(ctx, gx, top, gx, bot);
-    ctx.setLineDash([]);
+    const aperture = p.y(gate.apertureY);
+    const radius = Math.max(3, p.scale * gate.apertureRadius);
+    ctx.strokeStyle = '#5a8071';
+    ctx.lineWidth = 2;
+    line(ctx, gx, top, gx, aperture - radius);
+    line(ctx, gx, aperture + radius, gx, bot);
+    ctx.strokeStyle = gate.unlocked ? '#4dffb8' : gate.syncProgress > 0 || gate.bypassProgress > 0 ? '#ffb84d' : '#ff5560';
+    circle(ctx, gx, aperture, radius);
+    ctx.stroke();
     ctx.lineWidth = 1;
-    if (detailed && !gate.unlocked) label(ctx, 'LISTENING GATE', gx + 5, (top + bot) * 0.5, '#ff8e96');
+    if (detailed) label(ctx, 'BIO-LOCK IRIS', gx + radius + 5, aperture, String(ctx.strokeStyle));
   }
   for (const cache of dive.resonanceCaches) {
     if (cache.unlocked) continue;
@@ -590,20 +573,7 @@ function drawFeatures(ctx: CanvasRenderingContext2D, w: number, h: number, p: Pr
     circle(ctx, x, y, 6);
     ctx.fill();
     ctx.stroke();
-    if (detailed) label(ctx, 'VOICE CACHE', x + 9, y + 3, '#e0a6ff');
-  }
-  for (const pod of dive.salvagePods) {
-    if (pod.collected) continue;
-    const x = p.x(pod.x), y = p.y(pod.y);
-    if (!inView(x, y, 14)) continue;
-    ctx.strokeStyle = '#ffd166';
-    ctx.fillStyle = '#ffd16645';
-    ctx.beginPath();
-    ctx.moveTo(x, y - 5); ctx.lineTo(x + 5, y); ctx.lineTo(x, y + 5); ctx.lineTo(x - 5, y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-    if (detailed) label(ctx, 'SALVAGE', x + 8, y + 3, '#ffd166');
+    if (detailed) label(ctx, 'SONIC SEAL VAULT', x + 9, y + 3, '#e0a6ff');
   }
   for (const flare of dive.flares) {
     const x = p.x(flare.x), y = p.y(flare.y);

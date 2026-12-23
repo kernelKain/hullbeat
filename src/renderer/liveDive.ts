@@ -1,7 +1,6 @@
-import type { Point } from '../engine/predatorAi';
 import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
 import { ShutterDetector } from '../engine/shutterDetector';
-import { createDive, spawnCanyonPredator, stepDive } from '../engine/stealthEngine';
+import { createDive, spawnCanyonPredator, stepDive, type DiveMove } from '../engine/stealthEngine';
 import { SENSOR_STALE_MS, type BiometricFrame } from '../shared/contracts';
 import type { ConsoleFrame } from './fixtureDive';
 
@@ -11,7 +10,7 @@ export interface DiveSession {
   whisper(): void;
   fireTorpedo(): void;
   deployFlare(): void;
-  tick(dtMs: number, move: Point, boost?: boolean): ConsoleFrame;
+  tick(dtMs: number, move: DiveMove, boost?: boolean): ConsoleFrame;
 }
 
 const EMPTY_FRAME: BiometricFrame = {
@@ -50,7 +49,7 @@ export class LiveDive implements DiveSession {
     }
     const initial = createDive(this.nowMs);
     const dive = sector === 2
-      ? { ...initial, sector, player: { x: 1230, y: 90 }, predator: spawnCanyonPredator(2) }
+      ? { ...initial, sector, player: { x: 1230, y: 90, z: 0 }, predator: spawnCanyonPredator(2) }
       : initial;
     this.view = { dive, frame: this.frame, deltaBpm: initialSample?.deltaBpm ?? null, cooldownMs: 0, timeMs: this.nowMs };
   }
@@ -105,7 +104,7 @@ export class LiveDive implements DiveSession {
       : sample;
   }
 
-  tick(dtMs: number, move: Point, boost = false): ConsoleFrame {
+  tick(dtMs: number, move: DiveMove, boost = false): ConsoleFrame {
     if (this.paused || this.view.dive.outcome || !Number.isFinite(dtMs) || dtMs < 0
         || !Number.isFinite(move.x) || !Number.isFinite(move.y)) return this.view;
 
@@ -152,7 +151,7 @@ export class LiveDive implements DiveSession {
     this.pendingFlare = false;
   }
 
-  private advance(nowMs: number, move: Point, boost: boolean, staleArrival: boolean) {
+  private advance(nowMs: number, move: DiveMove, boost: boolean, staleArrival: boolean) {
     const sensor = this.normalized;
     if (!sensor) return;
     const stale = staleArrival || nowMs - sensor.monoMs > SENSOR_STALE_MS;
