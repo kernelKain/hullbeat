@@ -150,6 +150,7 @@ export interface PreloadAPI {
   exportDive(json: DiveSessionLog, pngDataUrl: string): Promise<IpcResult<ExportDiveResult>>;
   listLocalLogCount(): Promise<IpcResult<number>>;
   deleteAllLocalLogs(): Promise<IpcResult<number>>;
+  readAudioAsset?(asset: string): Promise<ArrayBuffer | null>;
 }
 
 export const IPC_CHANNELS = {
@@ -161,6 +162,7 @@ export const IPC_CHANNELS = {
   EXPORT_DIVE: 'hullbeat:export-dive',
   LIST_LOCAL_LOG_COUNT: 'hullbeat:list-local-log-count',
   DELETE_ALL_LOCAL_LOGS: 'hullbeat:delete-all-local-logs',
+  READ_AUDIO_ASSET: 'hullbeat:read-audio-asset',
 } as const;
 
 export const MAX_TRACE_SAMPLES = 64;

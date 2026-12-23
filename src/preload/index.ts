@@ -20,6 +20,7 @@ const CHANNELS = {
   EXPORT_DIVE: 'hullbeat:export-dive',
   LIST_LOCAL_LOG_COUNT: 'hullbeat:list-local-log-count',
   DELETE_ALL_LOCAL_LOGS: 'hullbeat:delete-all-local-logs',
+  READ_AUDIO_ASSET: 'hullbeat:read-audio-asset',
 } as const satisfies typeof IPC_CHANNELS;
 
 const api: PreloadAPI = {
@@ -68,6 +69,9 @@ const api: PreloadAPI = {
 
   deleteAllLocalLogs: (): Promise<IpcResult<number>> =>
     ipcRenderer.invoke(CHANNELS.DELETE_ALL_LOCAL_LOGS),
+
+  readAudioAsset: (asset): Promise<ArrayBuffer | null> =>
+    ipcRenderer.invoke(CHANNELS.READ_AUDIO_ASSET, asset),
 };
 
 contextBridge.exposeInMainWorld('hullbeat', api);

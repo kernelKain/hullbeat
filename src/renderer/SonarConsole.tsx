@@ -8,6 +8,7 @@ import type { Point } from '../engine/predatorAi';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
 import type { DiveSessionLog, SensorErrorEvent } from '../shared/contracts';
+import { diveCallouts, VOICE_LINES, type VoiceId } from './audioAssets';
 import { previewCssFilter, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
 import { describeSensorError } from './consentHelpers';
 import { DiveRecorder } from './diveRecorder';
@@ -170,6 +171,9 @@ function ConsoleSession({
   const [biometricsOpen, setBiometricsOpen] = useState(false);
   const [muted, setMuted] = useState(true);
   const [musicMuted, setMusicMuted] = useState(false);
+  const [sfxMuted, setSfxMuted] = useState(false);
+  const [voiceMuted, setVoiceMuted] = useState(false);
+  const [radioCue, setRadioCue] = useState<VoiceId | null>(null);
   const [localRing, setLocalRing] = useState(false);
   const bright = ringLight ?? localRing;
   const toggleRingLight = () => {
@@ -311,6 +315,18 @@ function ConsoleSession({
     player?.playKeyClick('switch');
   }, []);
 
+  function toggleSfx(enabled: boolean) {
+    setSfxMuted(!enabled);
+    audio.current?.setSfxMuted(!enabled);
+    if (enabled) audio.current?.playKeyClick('switch');
+  }
+
+  function toggleVoice(enabled: boolean) {
+    setVoiceMuted(!enabled);
+    audio.current?.setVoiceMuted(!enabled);
+    if (!enabled) setRadioCue(null);
+  }
+
   const ping = useCallback(() => {
     unlockAudio();
     if (latest.current.dive.status !== 'ACTIVE_DIVE') return;
@@ -366,6 +382,7 @@ function ConsoleSession({
     simulation.current = next;
     scareDirector.current.reset();
     setScareUi({ banner: null, redAlertAlpha: 0 });
+    setRadioCue(null);
     latest.current = next.tick(0, { x: 0, y: 0 });
     recorder.current = new DiveRecorder();
     recorder.current.record(latest.current);
@@ -595,6 +612,9 @@ function ConsoleSession({
     let lastMotion = false;
     let lastBanner: string | null = null;
     let lastRedAlert = 0;
+    let radioSession = simulation.current;
+    let radioStarted = false;
+    let radioUntil = 0;
     function paint(time: number) {
       const nextDpr = Math.min(2, window.devicePixelRatio || 1);
       if (nextDpr !== dpr) {
@@ -631,7 +651,8 @@ function ConsoleSession({
       });
       const still = motion.current.manual || motion.current.system;
       if (heartbeatRing.current) heartbeatRing.current.style.opacity = String(still ? 0 : heartbeat);
-      if (next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing();
+      const deepPing = next.dive.deepEchoPings > before.dive.deepEchoPings;
+      if (deepPing || next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing(deepPing);
       if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
       if (next.dive.hull < before.dive.hull) sound.triggerHullImpact();
       if (next.dive.lastPickupMs > before.dive.lastPickupMs) sound.triggerOxygenPickup();
@@ -641,7 +662,28 @@ function ConsoleSession({
         sound.playExplosion(next.dive.leviathanHits > before.dive.leviathanHits ? 1.35 : 1);
       }
       if (next.dive.lastSalvageMs > before.dive.lastSalvageMs) sound.playSalvagePickup();
-      if (before.dive.outcome === null && next.dive.outcome !== null) {
+      if (next.dive.lastCacheUnlockMs > before.dive.lastCacheUnlockMs) sound.playCacheUnlock();
+      const terminal = before.dive.outcome === null && next.dive.outcome !== null;
+      if (radioSession !== simulation.current) {
+        radioSession = simulation.current;
+        radioStarted = false;
+        radioUntil = 0;
+        sound.resetRadio();
+      }
+      const radioActive = active && !sound.isMuted() && next.dive.elapsedMs > 0;
+      if (radioActive || terminal) {
+        const cue = sound.announceRadio(diveCallouts(before.dive, next.dive, radioActive, radioStarted), time, terminal);
+        if (radioActive) radioStarted = true;
+        if (cue) {
+          setRadioCue(cue.id);
+          radioUntil = time + Math.max(2800, cue.durationMs + 250);
+        }
+      }
+      if (radioUntil && (time >= radioUntil || sound.isMuted() || (!active && !next.dive.outcome))) {
+        setRadioCue(null);
+        radioUntil = 0;
+      }
+      if (terminal && next.dive.outcome !== null) {
         sound.triggerOutcome(next.dive.outcome);
         onTerminal?.();
       }
@@ -804,6 +846,10 @@ function ConsoleSession({
                 </>}
                 <label className="hb-motion"><input type="checkbox" checked={!musicMuted}
                   onChange={(event) => toggleMusic(event.currentTarget.checked)} /> Adaptive abyssal music</label>
+                <label className="hb-motion"><input type="checkbox" checked={!sfxMuted}
+                  onChange={(event) => toggleSfx(event.currentTarget.checked)} /> Sound effects</label>
+                <label className="hb-motion"><input type="checkbox" checked={!voiceMuted}
+                  onChange={(event) => toggleVoice(event.currentTarget.checked)} /> Dive computer voice</label>
                 <label className="hb-motion"><input type="checkbox" checked={isReduced} disabled={systemReduced}
                   onChange={(event) => { motion.current.manual = event.currentTarget.checked; setReduced(event.currentTarget.checked); }} />
                   {systemReduced ? 'Reduced motion (system)' : 'Reduced motion'}</label>
@@ -894,6 +940,9 @@ function ConsoleSession({
               {dive.gateAlarmUntilMs > dive.elapsedMs && !status && <span className="hb-scare-pill">GATE ALARM BREACH · +180m NOISE</span>}
               {dive.inCurrent && !status && <span className="hb-current-pill">{dive.silentBallastActive ? 'CROSS-CURRENT · BALLAST -75% DRIFT' : 'HYDROTHERMAL CROSS-CURRENT'}</span>}
             </div>
+            {radioCue && !outcome && !status && <div className="hb-radio-caption" role="status">
+              <strong>HB–02 RADIO</strong><span>{VOICE_LINES[radioCue]}</span>
+            </div>}
             {approachingGate && !status && (
               <div className="hb-gate-hud" role="status" aria-live="polite">
                 <div className="hb-gate-hud-head">
@@ -945,6 +994,9 @@ function ConsoleSession({
               <span>{fatalError || lost ? 'SENSOR INTERRUPT' : outcome ? 'DIVE REPORT' : 'COMMAND HOLD'}</span>
               <h3>{status[0]}</h3>
               <p>{status[1]}</p>
+              {outcome && radioCue && <p className="hb-radio-caption" role="status">
+                <strong>HB–02 RADIO</strong><span>{VOICE_LINES[radioCue]}</span>
+              </p>}
               {fatalError ? onAbort && <button type="button" onClick={onAbort}><X size={16} /> End live dive</button>
                 : outcome ? <>
                   {onComplete && <button type="button" onClick={finishDive}><FileChartColumn size={16} /> View Strip Chart Debrief</button>}

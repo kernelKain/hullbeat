@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AbyssalMusic, computeAbyssalLayers, type AbyssalMusicUpdate } from './abyssalMusic';
+import type { AudioAssetBank } from './audioAssets';
 import type { AudioContextLike } from './starterAudio';
 
 class FakeParam {
@@ -28,7 +29,7 @@ class FakeOscillator extends FakeNode {
   onended: ((event: Event) => void) | null = null;
 }
 
-function setup(state: AudioContextState = 'running') {
+function setup(state: AudioContextState = 'running', bank?: Pick<AudioAssetBank, 'playStem'>) {
   const gains: FakeGain[] = [];
   const filters: FakeFilter[] = [];
   const oscillators: FakeOscillator[] = [];
@@ -44,7 +45,7 @@ function setup(state: AudioContextState = 'running') {
     close: vi.fn(async () => {}),
   } satisfies AudioContextLike;
 
-  const music = new AbyssalMusic(context, destination);
+  const music = new AbyssalMusic(context, destination, bank);
   const update = (nowMs: number, overrides: Partial<AbyssalMusicUpdate> = {}) => {
     context.currentTime = 5 + nowMs / 1000;
     music.update({
@@ -89,6 +90,19 @@ describe('computeAbyssalLayers', () => {
 });
 
 describe('AbyssalMusic', () => {
+  it('crossfades a loaded exploration stem while missing hunt layers remain procedural', () => {
+    const stop = vi.fn();
+    const bank = { playStem: vi.fn((id) => id === 'ambient_deep' ? { durationMs: 1000, stop } : null) };
+    const { music, update, gains } = setup('running', bank);
+    update(0, { predatorState: 'HUNT' });
+    expect(bank.playStem).toHaveBeenCalledWith('ambient_deep', expect.anything(), 0);
+    expect(gains[1]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(0);
+    expect(gains[3]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
+    expect(gains[4]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
+    music.dispose();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
   it('starts silent until active and ramps cleanly via setTargetAtTime', () => {
     const { music, update, gains, filters, oscillators, destination } = setup();
     const bus = gains[0];

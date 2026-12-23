@@ -67,6 +67,19 @@ function setup(state: AudioContextState = 'running', musicMuted = true) {
 }
 
 describe('HydrophoneAudio', () => {
+  it('keeps radio callouts independent of the SFX toggle and stops them on voice mute', () => {
+    const { audio, frequencies, update } = setup();
+    audio.setMuted(false);
+    audio.setSfxMuted(true);
+    update(100);
+    audio.playTorpedoLaunch();
+    expect(frequencies()).toEqual([]);
+    expect(audio.announceRadio(['gate_alarm'], 100)?.id).toBe('gate_alarm');
+    expect(frequencies().length).toBeGreaterThan(0);
+    audio.setVoiceMuted(true);
+    expect(audio.announceRadio(['extracted'], 1000, true)).toBeNull();
+  });
+
   it('plays a short filtered metallic impact with a descending bass hit and releases its nodes', () => {
     const { audio, update, frequencies, oscillators, filters, checkEnded } = setup();
     audio.setMuted(false);

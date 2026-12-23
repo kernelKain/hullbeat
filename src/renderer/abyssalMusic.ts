@@ -1,4 +1,5 @@
 import type { PredatorState } from '../shared/contracts';
+import type { AudioAssetBank, MUSIC_STEMS, SampleHandle } from './audioAssets';
 import type { AudioContextLike } from './starterAudio';
 
 export interface AbyssalMusicUpdate {
@@ -29,6 +30,8 @@ interface TransientVoice {
   start: number;
   end: number;
 }
+
+type StudioLayer = { id: keyof typeof MUSIC_STEMS; gain: GainNodeLike; sample: SampleHandle | null };
 
 const FLOOR = 0.0001;
 const BUS_RAMP = 0.045;
@@ -97,8 +100,10 @@ export class AbyssalMusic {
   private readonly explorationFilter: FilterNodeLike;
   private readonly huntFilter: FilterNodeLike;
   private readonly drones: OscillatorLike[];
+  private readonly studio?: Record<keyof AbyssalLayerLevels, StudioLayer>;
+  private studioStart?: number;
 
-  constructor(private readonly context: AudioContextLike, destination: NodeLike) {
+  constructor(private readonly context: AudioContextLike, destination: NodeLike, private readonly assets?: Pick<AudioAssetBank, 'playStem'>) {
     const at = context.currentTime;
     this.bus = context.createGain();
     this.explorationGain = context.createGain();
@@ -113,6 +118,16 @@ export class AbyssalMusic {
     this.explorationGain.connect(this.bus);
     this.tensionGain.connect(this.bus);
     this.huntGain.connect(this.bus);
+
+    if (assets) {
+      const stem = (id: StudioLayer['id']): StudioLayer => {
+        const gain = context.createGain();
+        gain.gain.setValueAtTime(0, at);
+        gain.connect(this.bus);
+        return { id, gain, sample: null };
+      };
+      this.studio = { exploration: stem('ambient_deep'), tension: stem('tension_pulse'), hunt: stem('hunt_climax') };
+    }
 
     this.explorationFilter = context.createBiquadFilter();
     this.explorationFilter.type = 'lowpass';
@@ -185,14 +200,14 @@ export class AbyssalMusic {
     const breathHz = 145 + 55 * Math.sin(2 * Math.PI * LFO_HZ * (input.nowMs / 1000));
     this.explorationFilter.frequency.setTargetAtTime(breathHz, at, 0.12);
 
-    this.explorationGain.gain.setTargetAtTime(this.levels.exploration * EXPLORATION_GAIN, at, LAYER_RAMP);
-    this.tensionGain.gain.setTargetAtTime(this.levels.tension * TENSION_GAIN, at, LAYER_RAMP);
-    this.huntGain.gain.setTargetAtTime(this.levels.hunt * HUNT_GAIN, at, LAYER_RAMP);
+    const studioExploration = this.mixLayer('exploration', this.explorationGain, EXPLORATION_GAIN, at);
+    const studioTension = this.mixLayer('tension', this.tensionGain, TENSION_GAIN, at);
+    const studioHunt = this.mixLayer('hunt', this.huntGain, HUNT_GAIN, at);
 
     if (this.isDucked()) return;
 
     // Periodic echoing abyssal bell / whale harmonic overtones
-    if (this.lastWhaleMs === -Infinity) this.lastWhaleMs = input.nowMs;
+    if (studioExploration || this.lastWhaleMs === -Infinity) this.lastWhaleMs = input.nowMs;
     else if (input.nowMs - this.lastWhaleMs >= WHALE_MS) {
       const hz = WHALE_NOTES[this.whaleStep % WHALE_NOTES.length]!;
       this.whaleStep += 1;
@@ -202,7 +217,7 @@ export class AbyssalMusic {
     }
 
     // Layer 2: 110 BPM muted sonar-pulse D-Phrygian ostinato
-    if (this.levels.tension > 0.05 && input.nowMs - this.lastOstinatoMs >= OSTINATO_MS) {
+    if (!studioTension && this.levels.tension > 0.05 && input.nowMs - this.lastOstinatoMs >= OSTINATO_MS) {
       const note = OSTINATO_NOTES[this.ostinatoStep % OSTINATO_NOTES.length]!;
       this.ostinatoStep += 1;
       this.spawnVoice(this.tensionGain, at, note, note * 0.98, 0.26, 0.45, 0.014, 'triangle', { hz: 240, q: 1.8 });
@@ -210,7 +225,7 @@ export class AbyssalMusic {
     }
 
     // Layer 3: Driving low-tom heartbeat percussion on hunt/panic
-    if (this.levels.hunt > 0.15 && input.nowMs - this.lastTomMs >= OSTINATO_MS) {
+    if (!studioHunt && this.levels.hunt > 0.15 && input.nowMs - this.lastTomMs >= OSTINATO_MS) {
       this.spawnVoice(this.huntGain, at, 88, 42, 0.18, 0.65, 0.006, 'sine', { hz: 190, q: 1.4 });
       this.spawnVoice(this.huntGain, at + 0.17, 74, 38, 0.14, 0.42, 0.006, 'sine', { hz: 170, q: 1.2 });
       this.lastTomMs = input.nowMs;
@@ -228,12 +243,30 @@ export class AbyssalMusic {
       stopOsc(osc);
       osc.disconnect();
     }
+    if (this.studio) {
+      for (const { sample, gain } of Object.values(this.studio)) {
+        sample?.stop();
+        gain.disconnect();
+      }
+    }
     for (const node of [
       this.explorationFilter, this.huntFilter,
       this.explorationGain, this.tensionGain, this.huntGain, this.bus,
     ]) {
       node.disconnect();
     }
+  }
+
+  private mixLayer(key: keyof AbyssalLayerLevels, procedural: GainNodeLike, level: number, at: number): boolean {
+    const studio = this.studio?.[key];
+    const target = this.levels[key] * level;
+    if (studio && this.assets) {
+      this.studioStart ??= at;
+      studio.sample ??= this.assets.playStem(studio.id, studio.gain, at - this.studioStart);
+      studio.gain.gain.setTargetAtTime(studio.sample ? target * 2 : 0, at, LAYER_RAMP);
+    }
+    procedural.gain.setTargetAtTime(studio?.sample ? 0 : target, at, LAYER_RAMP);
+    return Boolean(studio?.sample);
   }
 
   private syncBus(at: number, force = false): void {

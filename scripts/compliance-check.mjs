@@ -44,6 +44,7 @@ function collectFiles(dir, out = []) {
 
 const SECRET_PATTERNS = [
   /SMARTSPECTRA_API_KEY\s*=\s*(?!your_smartspectra_api_key_here|<|\[|\$|'|"|\s*$)[A-Za-z0-9._-]{12,}/,
+  /\bELEVENLABS_API_KEY\s*[:=]\s*['"]?sk_[A-Za-z0-9]{24,}/,
   /-----BEGIN [A-Z ]+ PRIVATE KEY-----/,
   /ghp_[A-Za-z0-9]{20,}/,
   /AKIA[0-9A-Z]{16}/,

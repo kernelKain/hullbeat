@@ -1,0 +1,39 @@
+{
+  "voice": {
+    "dive_start": "H B zero two, Valkyrie. Dive computer online. Hold a steady course.",
+    "sector_1": "Entering the Shelf. Follow the buoy line to the first junction.",
+    "sector_2": "Entering the Narrows. Watch your flank near the wrecks.",
+    "sector_3": "Hadal Gate ahead. Keep the beacon in sight.",
+    "gate_approach": "Listening gate ahead. Keep the acoustic field quiet.",
+    "gate_unlocked": "Listening gate clear. Proceed at cruise.",
+    "gate_alarm": "Gate bypass alarm. Expect a contact on your bearing.",
+    "silent_ballast": "Silent ballast locked. Acoustic field reduced.",
+    "dead_silent": "Dead Silent. Signature minimal. Oxygen draw increased.",
+    "deep_echo": "Deep echo active. Tracking the return.",
+    "voice_cache": "Resonance cache unlocked. Ordnance resupplied.",
+    "torpedo_away": "Tube cleared. Torpedo away.",
+    "flare_out": "Countermeasure away. Change heading.",
+    "predator_hunt": "Leviathan has our bearing. Reduce your signature.",
+    "hull_hit": "Hull impact. Check integrity.",
+    "oxygen_low": "Oxygen reserve low. Locate a supply vent or proceed to extraction.",
+    "extracted": "Extraction confirmed. Valkyrie recovered.",
+    "hull_breach": "Hull breach. Terminating dive."
+  },
+  "sfx": {
+    "key_switch": { "seconds": 0.5, "prompt": "One short mechanical submarine toggle switch click, close, tactile and weighty. Clean dry decay." },
+    "key_steer": { "seconds": 0.5, "prompt": "Single tiny damped switch detent inside a metal submersible control grip. Soft click, no voices." },
+    "key_boost": { "seconds": 1, "prompt": "Heavy throttle lever clacks forward with a brief rising underwater motor surge. Fast decay." },
+    "sonar_ping": { "seconds": 1.6, "prompt": "Single clean active submarine sonar ping with two distant dark underwater reflections." },
+    "deep_echo_ping": { "seconds": 2.2, "prompt": "Low resonant underwater sonar blast with a clear attack and broad deep echo. No music." },
+    "torpedo_launch": { "seconds": 1.2, "prompt": "Heavy submarine tube door snap followed by a deep pressure thump and filtered underwater rush." },
+    "explosion": { "seconds": 1.5, "prompt": "Muffled underwater impact boom with a quick low pressure wave and gravelly metallic decay." },
+    "flare_hiss": { "seconds": 1, "prompt": "Short countermeasure ejector click into a bright fizz of underwater bubbles. No background." },
+    "leviathan_roar": { "seconds": 1.7, "prompt": "Fictional abyssal creature growl, distant to close, throaty bass and a sharp dissonant overtone." },
+    "crystal_unlock": { "seconds": 1.2, "prompt": "Resonant glass crystal trembles and cracks open with three soft ascending underwater chimes." }
+  },
+  "music": {
+    "ambient_deep": { "seconds": 16, "prompt": "Seamless atmospheric deep ocean stem. Quiet D Phrygian drone, low warm sub-bass and sparse distant whale tones. No turnarounds, vocals, or beats." },
+    "tension_pulse": { "seconds": 16, "prompt": "Seamless deep ocean tension stem. Isolated subdued D-centered pulse with sparse filtered percussive taps, soft transients. No melody, vocals, or starts and stops." },
+    "hunt_climax": { "seconds": 16, "prompt": "Seamless deep ocean chase stem. Isolated dark D-centered low tom heartbeat with muffled rumble and sparse pulses; no vocals or melody; restrained transients." }
+  }
+}

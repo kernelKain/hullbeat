@@ -986,6 +986,22 @@
 }
 .hb-pip-header button[aria-pressed="true"] { background: #2a5543; border-color: #a2ead0; }
 .hb-pip-header button svg { stroke: currentColor; }
+.hb-radio-caption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px 8px;
+  padding: 5px 10px;
+  max-width: 100%;
+  border: 1px solid #527b6e;
+  border-radius: 3px;
+  background: #0a211aeb;
+  color: #d6f8e6;
+  font-size: clamp(10px, 0.8vw, 13px);
+}
+.hb-radio-caption strong { color: #94dcd6; white-space: nowrap; }
+.console-cinema .hb-header:has(.hb-settings) { z-index: 6; }
 
 @container (max-width: 975px) {
   .hb-junction { inset-block-start: 102px; width: min(480px, calc(100% - 30px)); min-width: 0; }

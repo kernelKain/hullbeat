@@ -1,5 +1,6 @@
 import type { DiveOutcome, PredatorState } from '../shared/contracts';
 import { AbyssalMusic } from './abyssalMusic';
+import { AudioAssetBank, type RadioCue, type VoiceId } from './audioAssets';
 import type { AudioContextLike } from './starterAudio';
 
 export interface HydrophoneUpdate {
@@ -39,6 +40,7 @@ interface Voice {
   filter: FilterNodeLike | null;
   start: number;
   end: number;
+  channel: 'sfx' | 'radio';
 }
 
 interface AudioGraph {
@@ -48,6 +50,8 @@ interface AudioGraph {
   filter: FilterNodeLike;
   oscillator: OscillatorLike;
   music: AbyssalMusic | null;
+  radio: GainNodeLike | null;
+  assets: AudioAssetBank;
 }
 
 const RAMP = 0.018;
@@ -84,14 +88,14 @@ function makeFilter(context: AudioContextLike, { type, hz, q }: FilterSpec, at: 
   return filter;
 }
 
-function createGraph(context: AudioContextLike, active: boolean, withMusic: boolean): AudioGraph {
+function createGraph(context: AudioContextLike, active: boolean, withMusic: boolean, withSfx: boolean, withVoice: boolean): AudioGraph {
   const at = context.currentTime;
   const master = context.createGain();
   const bed = context.createGain();
   const filter = makeFilter(context, { type: 'lowpass', hz: 140 }, at);
   const oscillator = context.createOscillator();
   master.gain.setValueAtTime(0, at);
-  bed.gain.setValueAtTime(active ? BED_GAIN : 0, at);
+  bed.gain.setValueAtTime(active && withSfx ? BED_GAIN : 0, at);
   master.connect(context.destination);
   bed.connect(master);
   filter.connect(bed);
@@ -99,14 +103,25 @@ function createGraph(context: AudioContextLike, active: boolean, withMusic: bool
   oscillator.frequency.setValueAtTime(54, at);
   oscillator.connect(filter);
   oscillator.start(at);
-  const music = withMusic ? new AbyssalMusic(context, master) : null;
-  return { context, master, bed, filter, oscillator, music };
+  const native = 'decodeAudioData' in context && 'createBufferSource' in context ? context as AudioContext : undefined;
+  const radio = native ? context.createGain() : null;
+  radio?.connect(context.destination);
+  const assets = new AudioAssetBank({
+    context: native, sfxDestination: master, voiceDestination: radio ?? undefined,
+  });
+  assets.setSfxEnabled(withSfx);
+  assets.setVoiceEnabled(withVoice);
+  void assets.preload();
+  const music = withMusic ? new AbyssalMusic(context, master, native ? assets : undefined) : null;
+  return { context, master, bed, filter, oscillator, music, radio, assets };
 }
 
 export class HydrophoneAudio {
   private muted = true;
   private userExplicitMute = false;
   private musicMuted = false;
+  private voiceMuted = false;
+  private sfxMuted = false;
   private active = false;
   private audible = false;
   private disposed = false;
@@ -127,9 +142,56 @@ export class HydrophoneAudio {
     this.musicMuted = muted;
     if (!this.graph) return;
     if (!muted && !this.graph.music) {
-      this.graph.music = new AbyssalMusic(this.graph.context, this.graph.master);
+      this.graph.music = new AbyssalMusic(this.graph.context, this.graph.master, this.graph.radio ? this.graph.assets : undefined);
     }
     this.graph.music?.setMusicEnabled(!muted);
+  }
+
+  setVoiceMuted(muted: boolean): void {
+    if (this.disposed) return;
+    this.voiceMuted = muted;
+    this.graph?.assets.setVoiceEnabled(!muted);
+  }
+
+  setSfxMuted(muted: boolean): void {
+    if (this.disposed || this.sfxMuted === muted) return;
+    this.sfxMuted = muted;
+    const graph = this.graph;
+    if (!graph) return;
+    graph.assets.setSfxEnabled(!muted);
+    const at = graph.context.currentTime;
+    hold(graph.bed.gain, at);
+    graph.bed.gain.setTargetAtTime(this.audible && !muted ? BED_GAIN : 0, at, RAMP);
+    if (muted) this.fadeVoices(at, 'sfx');
+  }
+
+  resetRadio(): void { this.graph?.assets.cancelRadio(true); }
+
+  announceRadio(ids: readonly VoiceId[], nowMs: number, terminal = false): RadioCue | null {
+    const graph = this.runningGraph();
+    if (!graph || this.voiceMuted || (!this.active && !terminal)) return null;
+    if (terminal) graph.assets.cancelRadio();
+    for (const id of ids) graph.assets.playVoice(id, nowMs);
+    return graph.assets.tickVoice(nowMs, (id) => {
+      const at = graph.context.currentTime;
+      const radio = graph.radio ?? graph.master;
+      const urgent = ['gate_alarm', 'predator_hunt', 'hull_hit', 'oxygen_low', 'hull_breach'].includes(id);
+      const highpass: FilterSpec = { type: 'highpass', hz: 340 };
+      const notes = urgent ? [980, 740, 740] : id === 'extracted' ? [640, 850, 1120] : [730, 925];
+      const voices = [
+        this.play(graph, at, { from: 1150, to: 820, seconds: 0.035, peak: 0.025, attack: 0.004, wave: 'square', filter: highpass }, 'radio', radio),
+        ...notes.map((hz, i) => this.play(graph, at, {
+          from: hz, to: hz * 0.94, seconds: 0.09, peak: 0.033, attack: 0.008, delay: 0.05 + i * 0.12,
+          filter: { type: 'bandpass', hz: 1350, q: 1.5 },
+        }, 'radio', radio)),
+      ];
+      return { durationMs: 140 + (notes.length - 1) * 120, stop: () => {
+        for (const voice of voices) if (voice && this.voices.has(voice)) {
+          stop(voice.oscillator);
+          this.release(voice);
+        }
+      } };
+    });
   }
 
   unlockOnGesture(): void {
@@ -144,7 +206,7 @@ export class HydrophoneAudio {
       let context: AudioContextLike | undefined;
       try {
         context = this.factory();
-        this.graph = createGraph(context, this.active, !this.musicMuted);
+        this.graph = createGraph(context, this.active, !this.musicMuted, !this.sfxMuted, !this.voiceMuted);
       } catch {
         if (context && context.state !== 'closed') void context.close().catch(() => {});
         return;
@@ -211,10 +273,12 @@ export class HydrophoneAudio {
     return hudPulse;
   }
 
-  triggerPing(): void {
+  triggerPing(deep = false): void {
     const graph = this.runningGraph();
     if (!this.audible || !graph) return;
+    if (graph.assets.playSfx(deep ? 'deep_echo_ping' : 'sonar_ping')) return;
     const at = graph.context.currentTime;
+    if (deep) this.play(graph, at, { from: 275, to: 112, seconds: 0.55, peak: 0.08 });
     const ping = { from: 780, to: 500, seconds: 0.29, peak: 0.058 };
     this.play(graph, at, ping);
     this.play(graph, at, { from: 1560, to: 1000, seconds: 0.22, peak: 0.013 });
@@ -254,6 +318,7 @@ export class HydrophoneAudio {
   playKeyClick(kind: KeyClickKind): void {
     const graph = this.runningGraph();
     if (!this.audible || !graph) return;
+    if (kind !== 'error' && graph.assets.playSfx(`key_${kind}`, 0.16)) return;
     const at = graph.context.currentTime;
     if (kind === 'switch') {
       this.play(graph, at, {
@@ -296,6 +361,7 @@ export class HydrophoneAudio {
   playTorpedoLaunch(): void {
     const graph = this.runningGraph();
     if (!this.audible || !graph) return;
+    if (graph.assets.playSfx('torpedo_launch')) return;
     const at = graph.context.currentTime;
     this.play(graph, at, {
       from: 1280, to: 420, seconds: 0.13, peak: 0.055, attack: 0.006, wave: 'sawtooth',
@@ -311,8 +377,9 @@ export class HydrophoneAudio {
   playExplosion(intensity = 1): void {
     const graph = this.runningGraph();
     if (!this.audible || !graph) return;
-    const at = graph.context.currentTime;
     const scale = Math.max(0.3, Math.min(1.5, Number.isFinite(intensity) ? intensity : 1));
+    if (graph.assets.playSfx('explosion', 0.4 * scale)) return;
+    const at = graph.context.currentTime;
     this.play(graph, at, { from: 98, to: 24, seconds: 0.54, peak: 0.15 * scale, attack: 0.007, wave: 'triangle' });
     this.play(graph, at, {
       from: 380, to: 72, seconds: 0.36, peak: 0.095 * scale, attack: 0.005, delay: 0.012, wave: 'sawtooth',
@@ -327,6 +394,7 @@ export class HydrophoneAudio {
   playFlareDeploy(): void {
     const graph = this.runningGraph();
     if (!this.audible || !graph) return;
+    if (graph.assets.playSfx('flare_hiss')) return;
     const at = graph.context.currentTime;
     this.play(graph, at, {
       from: 680, to: 210, seconds: 0.045, peak: 0.052, attack: 0.003, wave: 'triangle',
@@ -349,11 +417,17 @@ export class HydrophoneAudio {
     }
   }
 
+  playCacheUnlock(): void {
+    const graph = this.runningGraph();
+    if (this.audible && graph && !graph.assets.playSfx('crystal_unlock')) this.playSalvagePickup();
+  }
+
   playScareStinger(type: ScareStingerType): void {
     const graph = this.runningGraph();
-    if (!this.audible || !graph) return;
+    if (!this.audible || !graph || this.sfxMuted) return;
     const at = graph.context.currentTime;
     graph.music?.duckForScare(SCARE_DUCK_MS[type]);
+    if (type === 'ambush' && graph.assets.playSfx('leviathan_roar', 0.45)) return;
     if (type === 'ambush') {
       this.play(graph, at, {
         from: 1180, to: 1720, seconds: 0.42, peak: 0.068, attack: 0.012, wave: 'sawtooth',
@@ -418,8 +492,10 @@ export class HydrophoneAudio {
     this.graph = null;
     if (!graph) return;
     graph.music?.dispose();
+    graph.assets.dispose();
     stop(graph.oscillator);
     for (const node of [graph.oscillator, graph.filter, graph.bed, graph.master]) node.disconnect();
+    graph.radio?.disconnect();
     if (graph.context.state !== 'closed') void graph.context.close().catch(() => {});
   }
 
@@ -431,15 +507,22 @@ export class HydrophoneAudio {
     const audible = this.active && !this.muted;
     if (!this.graph || (!force && audible === this.audible)) return;
     this.audible = audible;
-    const { context, master, bed } = this.graph;
+    const { context, master, bed, assets } = this.graph;
     const now = context.currentTime;
     hold(master.gain, now);
     master.gain.setTargetAtTime(audible ? 1 : 0, now, RAMP);
     hold(bed.gain, now);
-    bed.gain.setTargetAtTime(audible ? BED_GAIN : 0, now, RAMP);
+    bed.gain.setTargetAtTime(audible && !this.sfxMuted ? BED_GAIN : 0, now, RAMP);
     if (audible) return;
     this.lastBeat = this.lastClick = this.lastGroan = -Infinity;
+    assets.cancelRadio();
+    assets.stopEffects();
+    this.fadeVoices(now);
+  }
+
+  private fadeVoices(now: number, channel?: Voice['channel']): void {
     for (const voice of this.voices) {
+      if (channel && voice.channel !== channel) continue;
       hold(voice.gain.gain, now);
       voice.gain.gain.setTargetAtTime(FLOOR, now, RAMP);
       voice.end = Math.min(voice.end, voice.start > now ? now : now + RAMP * 5);
@@ -448,7 +531,8 @@ export class HydrophoneAudio {
     }
   }
 
-  private play({ context, master }: AudioGraph, at: number, tone: Tone) {
+  private play({ context, master }: AudioGraph, at: number, tone: Tone, channel: Voice['channel'] = 'sfx', destination = master) {
+    if (channel === 'sfx' && this.sfxMuted) return;
     const oscillator = context.createOscillator();
     const gain = context.createGain();
     const start = at + (tone.delay ?? 0);
@@ -463,12 +547,13 @@ export class HydrophoneAudio {
     gain.gain.exponentialRampToValueAtTime(FLOOR, end);
     oscillator.connect(filter ?? gain);
     filter?.connect(gain);
-    gain.connect(master);
-    const voice = { oscillator, gain, filter, start, end };
+    gain.connect(destination);
+    const voice = { oscillator, gain, filter, start, end, channel };
     this.voices.add(voice);
     oscillator.onended = () => this.release(voice);
     oscillator.start(start);
     oscillator.stop(end);
+    return voice;
   }
 
   private release(voice: Voice) {

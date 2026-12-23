@@ -7,6 +7,7 @@ import {
   type SensorErrorEvent,
   type SessionStartInfo,
 } from '../shared/contracts';
+import { readAudioAsset } from './audioAssetFiles';
 import { DiveStore } from './diveStore';
 import { SensorBridge } from './sensorBridge';
 
@@ -111,6 +112,11 @@ const sensorBridge = new SensorBridge({
 
 function registerIpcHandlers(): void {
   const diveStore = new DiveStore(path.join(app.getPath('userData'), 'dives'));
+  const audioDirectory = process.env.HULLBEAT_DEV_URL
+    ? path.join(app.getAppPath(), 'public', 'audio')
+    : path.join(__dirname, '..', '..', 'renderer', 'audio');
+
+  ipcMain.handle(IPC_CHANNELS.READ_AUDIO_ASSET, (_event, asset: unknown) => readAudioAsset(audioDirectory, asset));
 
   ipcMain.handle(
     IPC_CHANNELS.START_SESSION,
