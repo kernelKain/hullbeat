@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cameraPose, isWebGLAvailable, sectorFogDensity, sonarWaveProgress, toWorldPosition } from './AbyssalScene';
+import {
+  boostFov, cameraPose, headlightIntensity, isWebGLAvailable, sectorBiomePalette, sectorFogDensity,
+  sonarWaveProgress, toWorldPosition,
+} from './AbyssalScene';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -48,5 +51,31 @@ describe('AbyssalScene helpers', () => {
     expect(isWebGLAvailable()).toBe(true);
     expect(getContext.mock.calls[0]?.[0]).toBe('webgl2');
     expect(loseContext).toHaveBeenCalledOnce();
+  });
+
+  it('interpolates distinct 3-sector biome palettes across Twilight Shelf, Shipwreck Narrows, and Volcanic Hadal Gate', () => {
+    const s1 = sectorBiomePalette(400);
+    const s2 = sectorBiomePalette(1500);
+    const s3 = sectorBiomePalette(2500);
+    const blend = sectorBiomePalette(1000);
+    expect(s1.fogHex).not.toBe(s2.fogHex);
+    expect(s2.fogHex).not.toBe(s3.fogHex);
+    expect(s1.wireHex).toBe(0x4fffb0);
+    expect(s2.wireHex).toBe(0xffb84d);
+    expect(s3.wireHex).toBe(0xff5c5c);
+    // Boundary blend is smoothly intermediate, not a hard jump to either extreme
+    expect(blend.fogHex).not.toBe(s1.fogHex);
+    expect(blend.fogHex).not.toBe(s2.fogHex);
+  });
+
+  it('scales headlight intensity safely during brownout flicker and widens FOV on flank boost', () => {
+    expect(headlightIntensity(1600, 1)).toBe(1600);
+    expect(headlightIntensity(1600, 0.25)).toBe(400);
+    expect(headlightIntensity(1600, 0)).toBe(240);
+    expect(headlightIntensity(1600, 3)).toBe(1600);
+
+    expect(boostFov(false, false)).toBe(62);
+    expect(boostFov(true, false)).toBe(72);
+    expect(boostFov(true, true)).toBe(62);
   });
 });
