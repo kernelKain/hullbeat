@@ -3,6 +3,7 @@ import {
   SlidersHorizontal, Sun, Video, Volume2, VolumeX, Waves, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
+import { DEAD_SILENT_CHARGE_MS, DEAD_SILENT_WINDOW_MS } from '../engine/biometricGameplay';
 import type { Point } from '../engine/predatorAi';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
@@ -12,6 +13,7 @@ import { describeSensorError } from './consentHelpers';
 import { DiveRecorder } from './diveRecorder';
 import { FixtureDive, type Profile } from './fixtureDive';
 import { HydrophoneAudio } from './hydrophoneAudio';
+import { junctionReadout } from './junctionCompass';
 import { LiveDive, type DiveSession } from './liveDive';
 import { MissionGuideTracker } from './missionGuide';
 import { Oscilloscope } from './Oscilloscope';
@@ -62,8 +64,7 @@ function timer(ms: number) {
 
 function SyntheticPreview() {
   return (
-    <div className="hb-synthetic" aria-label="Simulated optical preview">
-      <span><i /> SIMULATED</span>
+    <div className="hb-synthetic-body" aria-label="Simulated optical preview">
       <svg viewBox="0 0 120 90" aria-hidden="true">
         <path className="hb-preview-grid" d="M0 30h120M0 60h120M30 0v90M60 0v90M90 0v90" />
         <path d="M17 19v-8h10m66 0h10v8m0 53v8H93m-66 0H17v-8
@@ -164,6 +165,9 @@ function ConsoleSession({
   const [paused, setPaused] = useState(false);
   const [settings, setSettings] = useState(false);
   const [preview, setPreview] = useState(false);
+  const [previewSize, setPreviewSize] = useState<'S' | 'M'>('S');
+  const [telemetryOpen, setTelemetryOpen] = useState(false);
+  const [biometricsOpen, setBiometricsOpen] = useState(false);
   const [muted, setMuted] = useState(true);
   const [musicMuted, setMusicMuted] = useState(false);
   const [localRing, setLocalRing] = useState(false);
@@ -203,6 +207,9 @@ function ConsoleSession({
   const touches = useRef(new Map<number, SteerKey>());
   const tap = useRef<{ key: SteerKey; until: number } | null>(null);
   const audio = useRef<HydrophoneAudio | null>(null);
+  const heartbeatRing = useRef<SVGCircleElement>(null);
+  const telemetryTab = useRef<HTMLButtonElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
   const mapCanvas = useRef<HTMLCanvasElement>(null);
   const webglCanvas = useRef<HTMLCanvasElement>(null);
   const scene3d = useRef<AbyssalScene | null>(null);
@@ -345,9 +352,12 @@ function ConsoleSession({
     }
   }, [canPreview, unlockAudio]);
 
+  const toggleTelemetry = useCallback(() => setTelemetryOpen((open) => !open), []);
+  const toggleBiometrics = useCallback(() => setBiometricsOpen((open) => !open), []);
+
   const onChartPointerDown = useCallback((event: PointerEvent<HTMLElement>) => {
     if (event.button !== 0) return;
-    if (event.target instanceof HTMLElement && event.target.closest('button, a, input, select, .hb-guide-bar, .hb-overlay')) return;
+    if (event.target instanceof Element && event.target.closest('button, a, input, select, .hb-guide-bar, .hb-overlay, .hb-synthetic, .hb-junction')) return;
     fireTorpedo();
   }, [fireTorpedo]);
 
@@ -363,6 +373,9 @@ function ConsoleSession({
     setGuide(guideTracker.update(latest.current.dive, live));
     setGuideVisible(true);
     setView(latest.current);
+    setTelemetryOpen(false);
+    setBiometricsOpen(false);
+    setPreview(false);
     setProfile('steady');
     sensorFailed.current = false;
     recoverableNotice.current = false;
@@ -480,6 +493,20 @@ function ConsoleSession({
         return;
       }
       if (settingsOpen.current) return;
+      if (event.code === 'Tab' && !event.shiftKey
+          && (!(target instanceof HTMLElement) || target === document.body || target === chartWrap.current)) {
+        event.preventDefault();
+        if (!event.repeat) {
+          toggleTelemetry();
+          telemetryTab.current?.focus();
+        }
+        return;
+      }
+      if (event.code === 'KeyB' && !event.repeat) {
+        event.preventDefault();
+        toggleBiometrics();
+        return;
+      }
       const wasShift = shiftHeld.current;
       shiftHeld.current = event.key === 'Shift' || event.shiftKey;
       if (shiftHeld.current && !wasShift && !simulation.current.paused) {
@@ -531,7 +558,8 @@ function ConsoleSession({
       document.removeEventListener('pointerdown', outside);
       clearSteering();
     };
-  }, [changeManual, changePause, changeSettings, clearSteering, deployFlare, fireTorpedo, ping, toggleAudio, toggleCamera, togglePreview, unlockAudio, whisper]);
+  }, [changeManual, changePause, changeSettings, clearSteering, deployFlare, fireTorpedo, ping, toggleAudio,
+    toggleBiometrics, toggleCamera, togglePreview, toggleTelemetry, unlockAudio, whisper]);
 
   useEffect(() => {
     const sound = new HydrophoneAudio();
@@ -592,15 +620,17 @@ function ConsoleSession({
       if (next !== before || elapsed === 0) recorder.current.record(next);
       const predatorDist = Math.hypot(next.dive.player.x - next.dive.predator.x, next.dive.player.y - next.dive.predator.y);
       const active = !simulation.current.paused && next.dive.status === 'ACTIVE_DIVE' && (!live || next.dive.lastSampleMs !== null);
-      sound.update({
+      const heartbeat = sound.update({
         nowMs: time,
-        pulseBpm: next.frame.pulseBpm,
+        pulseBpm: next.frame.pulseConf > 0 ? next.frame.pulseBpm : null,
         deltaBpm: next.deltaBpm,
         sector: next.dive.sector,
         predatorState: next.dive.predator.state,
         predatorDist,
         active,
       });
+      const still = motion.current.manual || motion.current.system;
+      if (heartbeatRing.current) heartbeatRing.current.style.opacity = String(still ? 0 : heartbeat);
       if (next.dive.pingUntilMs > before.dive.pingUntilMs) sound.triggerPing();
       if (next.dive.echo && next.dive.echo !== before.dive.echo) sound.triggerCabinNoise();
       if (next.dive.hull < before.dive.hull) sound.triggerHullImpact();
@@ -615,7 +645,6 @@ function ConsoleSession({
         sound.triggerOutcome(next.dive.outcome);
         onTerminal?.();
       }
-      const still = motion.current.manual || motion.current.system;
       const scare: ScareSnapshot = scareDirector.current.update({
         nowMs: next.dive.elapsedMs,
         sector: next.dive.sector,
@@ -699,11 +728,7 @@ function ConsoleSession({
   const cacheUnlocked = dive.lastCacheUnlockMs > 0 && cacheAge < 2200;
   const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
   const approachingGate = dive.listeningGates.find((g) => !g.unlocked && g.x - dive.player.x > -18 && g.x - dive.player.x <= 240) ?? null;
-  const nearbyCache = dive.resonanceCaches
-    .filter((c) => !c.unlocked)
-    .map((c) => ({ cache: c, dist: Math.hypot(c.x - dive.player.x, c.y - dive.player.y) }))
-    .filter((item) => item.dist <= 220)
-    .sort((a, b) => a.dist - b.dist)[0] ?? null;
+  const junction = junctionReadout(dive);
   const calmPct = Math.round(dive.calmSync * 100);
   const breathArrow = dive.breathPhase === 'INHALE' ? '▲ INHALE' : dive.breathPhase === 'EXHALE' ? '▼ EXHALE' : '• STEADY';
   const fatalError = sensorError && !sensorError.recoverable ? describeSensorError(sensorError.code) : null;
@@ -718,12 +743,14 @@ function ConsoleSession({
       <span className="hb-bezel-slits" aria-hidden="true" />
       <i className="hb-screw hb-screw-nw" aria-hidden="true" /><i className="hb-screw hb-screw-ne" aria-hidden="true" />
       <i className="hb-screw hb-screw-sw" aria-hidden="true" /><i className="hb-screw hb-screw-se" aria-hidden="true" />
-      <div className="console-screen">
+      <div className="console-screen console-cinema" data-telemetry-open={telemetryOpen} data-biometrics-open={biometricsOpen}
+        data-reduced={isReduced}>
         <header className="hb-header">
           <div className="hb-brand">
             <svg className="hb-emblem" viewBox="0 0 40 40" aria-hidden="true">
               <circle cx="20" cy="20" r="17.5" />
               <circle className="hb-emblem-ring" cx="20" cy="20" r="11" />
+              <circle ref={heartbeatRing} className="hb-heartbeat-ring" cx="20" cy="20" r="15" />
               <path d="M5 21h8l3-6 4 12 4-14 3 8h8M20 2v5m0 26v5M2 20h5m26 0h5M20 20l10-10" />
             </svg>
             <h1>HULLBEAT</h1>
@@ -743,6 +770,8 @@ function ConsoleSession({
               title={muted ? 'Unmute [M]' : 'Mute [M]'} onClick={toggleAudio}>{muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
             <button type="button" className="hb-icon" aria-label="Ring light fill" aria-pressed={bright} title="Studio ring-light face fill"
               onClick={toggleRingLight}><Sun size={17} /></button>
+            {canPreview && <button type="button" className="hb-icon" ref={previewButton} aria-label="Camera PIP"
+              aria-pressed={preview} title="Camera PIP [P]" onClick={togglePreview}><Video size={17} /></button>}
             <button type="button" className="hb-icon" ref={manualButton} aria-label="Field manual" aria-haspopup="dialog"
               title="Field manual [H or ?]" onClick={() => changeManual(true)}><CircleHelp size={17} /></button>
             <div className="hb-settings-wrap" ref={settingsWrap}>
@@ -825,6 +854,21 @@ function ConsoleSession({
           <div className="hb-clock" title="Elapsed dive time"><Clock3 size={15} aria-hidden="true" />{timer(dive.elapsedMs)}</div>
           {use3D && <button type="button" className="hb-camera-pill" aria-label={`Switch to ${cameraMode === 'chase' ? 'cockpit' : 'third-person'} camera`}
             onClick={toggleCamera}><Video size={13} aria-hidden="true" />{cameraMode === 'chase' ? '3RD PERSON [V]' : 'COCKPIT [V]'}</button>}
+          <div className="hb-junction" aria-label="Junction compass">
+            <div className="hb-junction-meta">
+              <strong>{junction.fork ? (junction.fork.distance ? `JUNCTION · ${junction.fork.distance}m` : 'JUNCTION · IN FORK') : 'NAVIGATION'}</strong>
+              <span>{junction.gateDistance !== null ? `GATE ${junction.gateDistance}m` : 'GATE —'}</span>
+              <span>{junction.cacheDistance !== null ? `VOICE CACHE ${junction.cacheDistance}m` : 'CACHE —'}</span>
+            </div>
+            {junction.fork && <div className="hb-junction-roads">
+              <span data-road="NORTH" data-active={junction.fork.activeSide === 'NORTH'}>
+                ▲ NORTH · {junction.fork.north}{junction.fork.activeSide === 'NORTH' && <b> ACTIVE</b>}
+              </span>
+              <span data-road="SOUTH" data-active={junction.fork.activeSide === 'SOUTH'}>
+                ▼ SOUTH · {junction.fork.south}{junction.fork.activeSide === 'SOUTH' && <b> ACTIVE</b>}
+              </span>
+            </div>}
+          </div>
           <div className="hb-guide-dock">
             {guideVisible && !status && <div className="hb-guide-bar">
               <div className="hb-guide-copy" aria-live="polite">
@@ -865,23 +909,36 @@ function ConsoleSession({
           </div>
           {!status && (
             <div className="hb-biosync-strip" aria-label="Presage biometric gameplay status">
-              <span className="hb-bio-chip" data-active={dive.silentBallastActive ? 'true' : undefined}>
-                {dive.silentBallastActive ? 'SILENT BALLAST · -35% RING · +O₂' : `BIO-CALM ${calmPct}% · ${breathArrow}`}
+              <span className="hb-bio-chip" data-active={dive.deadSilentActive || dive.silentBallastActive}
+                title={dive.deadSilentActive ? 'Optional tactic. Resume normal breathing whenever needed.' : undefined}>
+                {dive.deadSilentActive
+                  ? `DEAD SILENT · 10m · O₂ ×2.4 · ${Math.ceil((DEAD_SILENT_CHARGE_MS + DEAD_SILENT_WINDOW_MS - dive.flatBreathMs) / 1000)}s`
+                  : dive.silentBallastActive ? 'SILENT BALLAST · -35% RING · +O₂' : `BIO-CALM ${calmPct}% · ${breathArrow}`}
               </span>
               {deepEchoActive && <span className="hb-bio-chip hb-bio-echo">EYE SHUTTER · DEEP ECHO 2× STUN</span>}
-              {nearbyCache && <span className="hb-bio-chip hb-bio-voice">VOICE CACHE {Math.round(nearbyCache.dist)}m · SPEAK ALOUD</span>}
+              {junction.cacheDistance !== null && junction.cacheDistance <= 110 && <span className="hb-bio-chip hb-bio-voice">VOICE CACHE · SPEAK ALOUD</span>}
             </div>
           )}
           {!use3D && <div className="hb-scale" aria-hidden="true"><i />100 m</div>}
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
             {Math.round(3000 - dive.player.x).toLocaleString('en-US')} m</div>
-          {preview && (live ? canPreview && <div className="hb-synthetic hb-live-pip" aria-label="Live optical preview">
-            <span><i /> LIVE PIP</span>
-            <video ref={pipVideoRef} className="hb-pip-video"
-              style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? 95, lightStats?.backlit, lightStats?.gain) }}
-              aria-label="Mirrored live camera preview" muted playsInline autoPlay />
-            {lightStats && <span role="status">{lightStats.statusLabel}</span>}
-          </div> : <SyntheticPreview />)}
+          {preview && canPreview && <section className={`hb-synthetic${live ? ' hb-live-pip' : ''}`} data-size={previewSize}
+            aria-label={live ? 'Live optical preview' : 'Fixture optical preview'}>
+            <div className="hb-pip-header">
+              <span><i /> {live ? 'LIVE PIP' : 'SIMULATED'}</span>
+              {(['S', 'M'] as const).map((size) => <button key={size} type="button" aria-pressed={previewSize === size}
+                aria-label={size === 'S' ? 'Small preview' : 'Medium preview'} onClick={() => setPreviewSize(size)}>{size}</button>)}
+              <button type="button" aria-label="Close preview" onClick={() => { setPreview(false); previewButton.current?.focus(); }}>
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+            {live ? <>
+              <video ref={pipVideoRef} className="hb-pip-video"
+                style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? 95, lightStats?.backlit, lightStats?.gain) }}
+                aria-label="Mirrored live camera preview" muted playsInline autoPlay />
+              <span role="status">FACE LIGHT · {lightStats?.statusLabel ?? 'Checking'}</span>
+            </> : <SyntheticPreview />}
+          </section>}
           {sensorError?.recoverable && <p className="hb-sensor-banner" role="status">{sensorError.message || sensorError.code}</p>}
           {status && <div className="hb-overlay">
             <div className="hb-overlay-content" role={fatalError ? 'alert' : undefined}>
@@ -902,14 +959,31 @@ function ConsoleSession({
           </div>}
         </section>
 
-        <TelemetryRail view={view} preview={preview} use3D={use3D} controlsDisabled={paused || lost || !!outcome || !!fatalError}
-          onPing={ping} onWhisper={whisper} onTorpedo={fireTorpedo} onFlare={deployFlare} onPreview={togglePreview} onCamera={toggleCamera}
-          onHold={(id, key) => { unlockAudio(); audio.current?.playKeyClick('steer'); touches.current.set(id, key); }}
-          onRelease={(id) => touches.current.delete(id)}
-          onTap={(key) => { unlockAudio(); audio.current?.playKeyClick('steer'); tap.current = { key, until: performance.now() + 130 }; }} />
-        <footer className="hb-scopes" aria-label="Biometric oscilloscopes">
-          <Oscilloscope kind="pulse" view={view} canvasRef={pulseCanvas} />
-          <Oscilloscope kind="breath" view={view} canvasRef={breathCanvas} />
+        <button type="button" className="hb-telemetry-tab" ref={telemetryTab} aria-expanded={telemetryOpen} aria-controls="hb-telemetry"
+          title="Telemetry [Tab]" onClick={toggleTelemetry}>{telemetryOpen ? '▶' : '◀'} TELEMETRY</button>
+        <div className="hb-telemetry-drawer" id="hb-telemetry" inert={!telemetryOpen}>
+          <TelemetryRail view={view} preview={preview} use3D={use3D} controlsDisabled={paused || lost || !!outcome || !!fatalError}
+            onPing={ping} onWhisper={whisper} onTorpedo={fireTorpedo} onFlare={deployFlare} onPreview={togglePreview} onCamera={toggleCamera}
+            onHold={(id, key) => { unlockAudio(); audio.current?.playKeyClick('steer'); touches.current.set(id, key); }}
+            onRelease={(id) => touches.current.delete(id)}
+            onTap={(key) => { unlockAudio(); audio.current?.playKeyClick('steer'); tap.current = { key, until: performance.now() + 130 }; }} />
+        </div>
+        <footer className="hb-biometric-drawer">
+          <div className="hb-drawer-bar">
+            <button type="button" className="hb-biometric-tab" aria-expanded={biometricsOpen} aria-controls="hb-biometrics"
+              title="Biometrics [B]" onClick={toggleBiometrics}>{biometricsOpen ? '▼' : '▲'} BIOMETRICS
+              <span>· {lost || view.frame.pulseBpm === null ? '—' : Math.round(view.frame.pulseBpm)} BPM
+                {' · '}{lost || view.frame.breathBpm === null ? '—' : Math.round(view.frame.breathBpm)} RPM</span>
+            </button>
+            <div className="hb-mini-vitals" aria-label="Essential dive telemetry">
+              <span>O₂ {Math.ceil(dive.oxygen)}%</span><span>HULL {dive.hull}/{dive.maxHull}</span>
+              <span>TORP {dive.torpedoAmmo} / FLARE {dive.flareCharges}</span><span>SYNC {calmPct}%</span>
+            </div>
+          </div>
+          <section className="hb-scopes" id="hb-biometrics" aria-label="Biometric oscilloscopes" inert={!biometricsOpen}>
+            <Oscilloscope kind="pulse" view={view} canvasRef={pulseCanvas} />
+            <Oscilloscope kind="breath" view={view} canvasRef={breathCanvas} />
+          </section>
         </footer>
       </div>
       {manual && <dialog ref={manualDialog} className="hb-manual-modal" aria-labelledby="hb-manual-title"
@@ -929,6 +1003,7 @@ function ConsoleSession({
               <dt>Eye shutter (0.5s) / SPACE</dt><dd>Active Sonar. Closing your eyes for 0.5s in live mode fires Deep Echolocation (620m cyan scan + 2× Leviathan torpedo stun = 14s).</dd>
               <dt>Speak aloud / F</dt><dd>Drop a Decoy Echo AND shatter sealed violet Voice Resonance Caches (+1 Torpedo &amp; +1 Flare) in live mode.</dd>
               <dt>V / P / M / Esc</dt><dd>Switch 3D chase/cockpit dome view, toggle PIP preview, mute audio, or pause.</dd>
+              <dt>Tab / B</dt><dd>Open telemetry from the viewport, or toggle biometric scopes. Neither drawer pauses the dive.</dd>
             </dl>
           </section>
           <section aria-labelledby="hb-manual-world">

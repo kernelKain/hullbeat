@@ -108,8 +108,15 @@ function header(ctx: Ctx, log: DiveSessionLog, synthetic: boolean) {
   box(ctx, 1305, 20, 250, 83, '#0c2118', CREAM);
   ctx.strokeRect(1310.5, 25.5, 239, 72);
   ctx.textAlign = 'center';
-  text(ctx, 'SILENT RUNNING GRADE', 1430, 46, INK, 14, 700);
-  text(ctx, log.silentRunningGrade, 1430, 87, log.silentRunningGrade === 'BREACH' ? RED : MINT, 38, 800);
+  if (log.composure) {
+    line(ctx, 1430, 28, 1430, 96, RULE);
+    text(ctx, 'COMPOSURE', 1489, 46, INK, 13, 700);
+    text(ctx, log.composure.grade, 1489, 87, ICE, 38, 800);
+  }
+  const gradeX = log.composure ? 1370 : 1430;
+  text(ctx, log.composure ? 'SILENT RUN' : 'SILENT RUNNING GRADE', gradeX, 46, INK, 14, 700);
+  text(ctx, log.silentRunningGrade, gradeX, 87, log.silentRunningGrade === 'BREACH' ? RED : MINT,
+    log.silentRunningGrade === 'BREACH' && log.composure ? 24 : 38, 800);
   ctx.textAlign = 'left';
   line(ctx, 32, 112.5, 1568, 112.5, RULE);
 }
@@ -302,6 +309,12 @@ export function drawStripChart(ctx: Ctx, log: DiveSessionLog, options: ChartOpti
   telemetry(ctx, log);
   line(ctx, 32, 851.5, 1568, 851.5, RULE);
   text(ctx, 'LOCAL PHYSIOLOGICAL LOG · SCHEMA v1.0 · ZERO VIDEO FRAMES STORED · NON-MEDICAL INTERACTIVE GAME', 42, 876, CREAM, 13, 700);
+  if (log.composure) {
+    const c = log.composure;
+    ctx.textAlign = 'right';
+    text(ctx, `CALM ${c.calmSeconds}s · GATES ${c.silentGates}/3 · CACHES ${c.voiceCaches}/3 · ECHO ${c.deepEchoPings} · DEAD SILENT ${c.deadSilentUses}`,
+      1558, 876, ICE, 12, 700);
+  }
   ctx.restore();
 }
 

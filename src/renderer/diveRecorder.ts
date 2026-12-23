@@ -1,3 +1,4 @@
+import { computeComposureGrade } from '../engine/biometricGameplay';
 import { centerY, type Point } from '../engine/predatorAi';
 import {
   capTraceSamples, type DiveBioSample, type DiveEvent, type DiveEventType, type DiveOutcome,
@@ -58,6 +59,7 @@ export class DiveRecorder {
   private lastCloseCall = -Infinity;
   private closeCalls = 0;
   private breached = false;
+  private achievements = { calmSeconds: 0, silentGates: 0, voiceCaches: 0, deepEchoPings: 0, deadSilentUses: 0 };
 
   constructor(private readonly startedAtIso = new Date().toISOString()) {}
 
@@ -72,6 +74,13 @@ export class DiveRecorder {
     if (finite(resting)) this.restingBpm = resting;
     if (finite(deltaBpm)) this.peakDeltaBpm = Math.max(this.peakDeltaBpm, deltaBpm);
     if (status === 'SENSOR_STALE' || status === 'SENSOR_ERROR') return;
+    this.achievements = {
+      calmSeconds: rounded(Math.min(elapsedMs, dive.calmMs) / 1000),
+      silentGates: dive.listeningGates.filter((gate) => gate.unlocked && !gate.alarmTriggered).length,
+      voiceCaches: dive.resonanceCaches.filter((cache) => cache.unlocked).length,
+      deepEchoPings: dive.deepEchoPings,
+      deadSilentUses: dive.deadSilentUses,
+    };
 
     const t = rounded(elapsedMs / 1000);
     const predatorDist = Math.hypot(player.x - predator.x, player.y - predator.y);
@@ -105,10 +114,15 @@ export class DiveRecorder {
   }
 
   finalize(outcome: DiveOutcome): DiveSessionLog {
+    const durationSec = rounded(this.elapsedMs / 1000);
+    const grade = computeComposureGrade({
+      calmSeconds: this.achievements.calmSeconds, totalSeconds: durationSec, gateSilentUnlocks: this.achievements.silentGates,
+      breached: outcome === 'HULL_BREACH' || outcome === 'O2_DEPLETED',
+    });
     return {
       schemaVersion: '1.0',
       startedAtIso: this.startedAtIso,
-      durationSec: rounded(this.elapsedMs / 1000),
+      durationSec,
       restingBpm: this.restingBpm === null ? null : rounded(this.restingBpm),
       peakDeltaBpm: rounded(this.peakDeltaBpm),
       outcome,
@@ -117,6 +131,7 @@ export class DiveRecorder {
       track: [...this.track],
       bioSeries: [...this.bioSeries],
       events: [...this.events],
+      composure: { grade, ...this.achievements },
     };
   }
 }
@@ -152,5 +167,6 @@ export function createSampleDiveLog(): DiveSessionLog {
   return {
     schemaVersion: '1.0', startedAtIso: '2026-12-23T01:26:40.000Z', durationSec, restingBpm: 66,
     peakDeltaBpm: 14.2, outcome: 'EXTRACTED', silentRunningGrade: 'A', sectorReached: 3, track, bioSeries, events,
+    composure: { grade: 'A', calmSeconds: 81, silentGates: 2, voiceCaches: 1, deepEchoPings: 1, deadSilentUses: 1 },
   };
 }

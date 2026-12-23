@@ -91,8 +91,15 @@ describe('diveRecorder', () => {
       const png = `data:image/png;base64,${Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64')}`;
       const recorder = new DiveRecorder();
       recorder.record(view(0));
-      recorder.record(view(138_000, { sector: 3 }));
-      expect(await store.exportDive(recorder.finalize('EXTRACTED'), png)).toMatchObject({ ok: true, data: { savedCount: 1 } });
+      const start = createDive();
+      recorder.record(view(138_000, { sector: 3, calmMs: 81_000, deadSilentUses: 1, deepEchoPings: 2,
+        listeningGates: start.listeningGates.map((g, i) => ({ ...g, unlocked: true, alarmTriggered: i === 0 })),
+        resonanceCaches: start.resonanceCaches.map((c, i) => ({ ...c, unlocked: i === 0 })),
+      }));
+      const log = recorder.finalize('EXTRACTED');
+      expect(log.composure).toEqual({ grade: 'A', calmSeconds: 81, silentGates: 2, voiceCaches: 1, deepEchoPings: 2, deadSilentUses: 1 });
+      expect(await store.exportDive(log, png)).toMatchObject({ ok: true, data: { savedCount: 1 } });
+      expect(await store.exportDive({ ...log, composure: { ...log.composure, silentGates: 4 } }, png)).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
       const sample = createSampleDiveLog();
       expect(sample).toEqual(createSampleDiveLog());
       expect(sample).toMatchObject({

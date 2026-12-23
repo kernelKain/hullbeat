@@ -47,7 +47,7 @@ function setup(state: AudioContextState = 'running', musicMuted = true) {
   if (musicMuted) audio.setMusicMuted(true);
   const update = (nowMs: number, overrides: Partial<HydrophoneUpdate> = {}) => {
     context.currentTime = 2 + nowMs / 1000;
-    audio.update({
+    return audio.update({
       nowMs, pulseBpm: null, deltaBpm: null, sector: 1, predatorState: 'PATROL',
       predatorDist: 600, active: true, ...overrides,
     });
@@ -170,6 +170,17 @@ describe('HydrophoneAudio', () => {
     expect(frequencies()).toHaveLength(4);
     update(30_001, { pulseBpm: 60 });
     expect(frequencies()).toHaveLength(6);
+  });
+
+  it('exposes two stress pulse peaks on the same beat clock, even when muted', () => {
+    const { update } = setup();
+    const pulse = { pulseBpm: 60, deltaBpm: 8 };
+    expect(update(0, pulse)).toBeGreaterThan(0.8);
+    expect(update(120, pulse)).toBeLessThan(0.2);
+    expect(update(155, pulse)).toBeGreaterThan(0.4);
+    expect(update(900, pulse)).toBe(0);
+    expect(update(1000, pulse)).toBeGreaterThan(0.8);
+    expect(update(1001, { ...pulse, active: false })).toBe(0);
   });
 
   it('plays a harmonic sonar sweep and two increasingly dark, decaying echoes', () => {

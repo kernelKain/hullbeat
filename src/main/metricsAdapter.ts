@@ -99,6 +99,7 @@ export interface AdapterState {
   seq: number;
   ppgRing: number[];
   breathRing: number[];
+  breathTraceMs: number | null;
   lastPulseBpm: number | null;
   lastPulseConf: number;
   lastPulseStable: boolean;
@@ -117,6 +118,7 @@ export function createAdapterState(): AdapterState {
     seq: 0,
     ppgRing: [],
     breathRing: [],
+    breathTraceMs: null,
     lastPulseBpm: null,
     lastPulseConf: 0,
     lastPulseStable: false,
@@ -175,7 +177,9 @@ export function adaptDecodedMetrics(
     state.lastBreathStable = Boolean(latest?.stable);
   }
 
-  state.breathRing = appendTraceValues(state.breathRing, decoded?.breathing?.upperTrace);
+  const chest = decoded?.breathing?.upperTrace;
+  state.breathRing = appendTraceValues(state.breathRing, chest);
+  if (chest?.some((sample) => Number.isFinite(sample.value))) state.breathTraceMs = monoMs;
 
   const talkingList = decoded?.face?.talking;
   if (talkingList && talkingList.length > 0) {
@@ -207,6 +211,7 @@ export function adaptDecodedMetrics(
     breathConf: state.lastBreathConf,
     breathStable: state.lastBreathStable,
     breathTrace: [...state.breathRing],
+    breathTraceMs: state.breathTraceMs,
     isTalking: state.lastTalking,
     isBlinking: state.lastBlinking,
     earScore: state.lastEarScore,

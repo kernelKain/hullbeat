@@ -33,6 +33,17 @@ function input(nowMs: number, overrides: Partial<DiveInput> = {}): DiveInput {
 }
 
 describe('stealth engine', () => {
+  it('uses the 10m signature and drops a hunting contact at the cost of 2.4× oxygen', () => {
+    const start: DiveState = {
+      ...createDive(), player: { x: 242, y: 20 }, oxygen: 70,
+      predator: { ...spawnPredator(1), x: 280, y: 20, state: 'HUNT', target: { x: 242, y: 20 } },
+      breathHoldArmed: true, flatBreathMs: 2150,
+    };
+    const next = stepDive(start, input(50, { breathFresh: true, breathBpm: 12, breathTrace: [.5, .5, .5, .5, .5, .5] }));
+    expect(next).toMatchObject({ ringR: 10, deadSilentActive: true, predator: { state: 'INVESTIGATE_ECHO' } });
+    expect(next.oxygen).toBeCloseTo(70 - 0.54 * 2.4 * 0.05, 6);
+  });
+
   it('produces a new snapshot from frozen state and input and normalizes diagonal speed', () => {
     const start = createDive(10);
     const original = structuredClone(start);

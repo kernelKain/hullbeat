@@ -14,6 +14,7 @@ export interface HydrophoneUpdate {
 
 export type KeyClickKind = 'switch' | 'steer' | 'boost' | 'error';
 export type ScareStingerType = 'ambush' | 'silhouette' | 'brownout';
+const HEART_DUB_DELAY_MS = 155;
 
 type GainNodeLike = ReturnType<AudioContextLike['createGain']>;
 type FilterNodeLike = ReturnType<AudioContextLike['createBiquadFilter']>;
@@ -156,25 +157,34 @@ export class HydrophoneAudio {
     this.syncGain(muted && !wasMuted);
   }
 
-  update({ nowMs, pulseBpm, deltaBpm, sector, predatorState, predatorDist, active }: HydrophoneUpdate): void {
-    if (this.disposed) return;
+  update({ nowMs, pulseBpm, deltaBpm, sector, predatorState, predatorDist, active }: HydrophoneUpdate): number {
+    if (this.disposed) return 0;
     this.active = active;
     this.syncGain();
+    const hasPulse = active && Number.isFinite(nowMs) && pulseBpm !== null && Number.isFinite(pulseBpm) && pulseBpm > 0;
+    if (!hasPulse || nowMs < this.lastBeat) this.lastBeat = -Infinity;
+    const beat = hasPulse && nowMs - this.lastBeat >= 60_000 / Math.max(40, Math.min(160, pulseBpm));
+    if (beat) this.lastBeat = nowMs;
+    const sinceBeat = nowMs - this.lastBeat;
+    const stressed = (deltaBpm ?? 0) >= 8;
+    const hudPulse = hasPulse && stressed
+      ? Math.max(0, 1 - sinceBeat / 110,
+        sinceBeat >= HEART_DUB_DELAY_MS ? 0.76 * (1 - (sinceBeat - HEART_DUB_DELAY_MS) / 100) : 0)
+      : 0;
     const graph = this.runningGraph();
     if (!this.audible || !graph || !Number.isFinite(nowMs)) {
       graph?.music?.update({ nowMs, sector, predatorState, predatorDist, deltaBpm, active: false });
-      return;
+      return hudPulse;
     }
     const at = graph.context.currentTime;
 
     graph.music?.update({ nowMs, sector, predatorState, predatorDist, deltaBpm, active: true });
 
-    if (pulseBpm === null || !Number.isFinite(pulseBpm)) this.lastBeat = -Infinity;
-    else if (nowMs - this.lastBeat >= 60_000 / Math.max(40, Math.min(160, pulseBpm))) {
-      const intensity = (deltaBpm ?? 0) > 8 ? 1.35 : 1;
-      this.play(graph, at, { from: 62, to: 38, seconds: 0.14, peak: 0.038 * intensity });
-      this.play(graph, at, { from: 52, to: 34, seconds: 0.12, peak: 0.023 * intensity, delay: 0.155 });
-      this.lastBeat = nowMs;
+    if (beat) {
+      const intensity = stressed ? 1.25 + Math.min(0.65, ((deltaBpm ?? 8) - 8) * 0.08) : 1;
+      const filter: FilterSpec | undefined = stressed ? { type: 'lowpass', hz: 114, q: 0.7 } : undefined;
+      this.play(graph, at, { from: 62, to: 38, seconds: 0.14, peak: 0.038 * intensity, filter });
+      this.play(graph, at, { from: 52, to: 34, seconds: 0.12, peak: 0.023 * intensity, delay: HEART_DUB_DELAY_MS / 1000, filter });
     }
 
     const click = CLICK_MODES[predatorState];
@@ -198,6 +208,7 @@ export class HydrophoneAudio {
       this.play(graph, at, { from: 71, to: 55, seconds: 1.05, peak: 0.034, attack: 0.34, wave: 'triangle', filter });
       this.lastGroan = nowMs;
     }
+    return hudPulse;
   }
 
   triggerPing(): void {

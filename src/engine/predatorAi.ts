@@ -19,6 +19,7 @@ interface PredatorInput {
   echo: Point | null;
   stunMs?: number;
   flare?: Point | null;
+  deadSilent?: boolean;
 }
 
 const HUNT_AFTER_MS = 1500;
@@ -45,7 +46,7 @@ function steer(from: Point, to: Point, maxDistance: number): Point {
 }
 
 export function stepPredator(p: Predator, input: PredatorInput): Predator {
-  const { dtMs, elapsedMs, sector, player, ringR, echo, stunMs = 0, flare = null } = input;
+  const { dtMs, elapsedMs, sector, player, ringR, echo, stunMs = 0, flare = null, deadSilent = false } = input;
   if (!Number.isFinite(dtMs) || dtMs < 0 || !Number.isFinite(elapsedMs) || elapsedMs < 0
       || !Number.isFinite(player.x) || !Number.isFinite(player.y) || !Number.isFinite(ringR)) {
     return p;
@@ -75,6 +76,12 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
   } else if (heard) {
     state = 'INVESTIGATE_ECHO';
     target = { x: echo.x, y: echo.y };
+    loudMs = 0;
+    quietMs = 0;
+  } else if (state === 'HUNT' && deadSilent) {
+    const pass = distance > 0 ? 45 / distance : 0;
+    state = 'INVESTIGATE_ECHO';
+    target = { x: player.x + (player.x - p.x) * pass, y: player.y + (player.y - p.y) * pass };
     loudMs = 0;
     quietMs = 0;
   } else if (state === 'PATROL' && loud) {

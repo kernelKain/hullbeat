@@ -31,14 +31,22 @@ function series(value: unknown, validEntry: (entry: unknown) => boolean): boolea
 
 function serializeLog(value: unknown): string | null {
   try {
-    if (!hasKeys(value, ['schemaVersion', 'startedAtIso', 'durationSec', 'restingBpm', 'peakDeltaBpm',
-      'silentRunningGrade', 'outcome', 'sectorReached', 'track', 'bioSeries', 'events'])
+    const keys = ['schemaVersion', 'startedAtIso', 'durationSec', 'restingBpm', 'peakDeltaBpm',
+      'silentRunningGrade', 'outcome', 'sectorReached', 'track', 'bioSeries', 'events'];
+    if ((!hasKeys(value, keys) && !hasKeys(value, [...keys, 'composure']))
       || value.schemaVersion !== '1.0'
       || typeof value.startedAtIso !== 'string' || !value.startedAtIso.trim()
       || !finite(value.durationSec) || value.durationSec < 0
       || (value.restingBpm !== null && !finite(value.restingBpm))
       || !finite(value.peakDeltaBpm) || !oneOf(value.silentRunningGrade, GRADES) || !oneOf(value.outcome, OUTCOMES)
       || (value.sectorReached !== 1 && value.sectorReached !== 2 && value.sectorReached !== 3)) return null;
+    if (Object.hasOwn(value, 'composure')) {
+      const c = value.composure;
+      if (!hasKeys(c, ['grade', 'calmSeconds', 'silentGates', 'voiceCaches', 'deepEchoPings', 'deadSilentUses'])
+        || !oneOf(c.grade, ['S', 'A', 'B', 'C']) || !finite(c.calmSeconds) || c.calmSeconds < 0 || c.calmSeconds > value.durationSec
+        || ![c.silentGates, c.voiceCaches].every((n) => finite(n) && Number.isInteger(n) && n >= 0 && n <= 3)
+        || ![c.deepEchoPings, c.deadSilentUses].every((n) => finite(n) && Number.isSafeInteger(n) && n >= 0)) return null;
+    }
     if (!series(value.track, (entry) => hasKeys(entry, ['t', 'x', 'y', 'ringR', 'predatorDist'])
       && [entry.t, entry.x, entry.y, entry.ringR, entry.predatorDist].every(finite))) return null;
     if (!series(value.bioSeries, (entry) => hasKeys(entry, ['t', 'bpm', 'breathStd', 'mode'])

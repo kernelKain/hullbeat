@@ -74,6 +74,14 @@ function makeFakeLandmarks(eyeOpenRatio: number) {
 }
 
 describe('metricsAdapter', () => {
+  it('dates new chest trace samples without refreshing cached traces on validation-only frames', () => {
+    const state = createAdapterState();
+    expect(adaptDecodedMetrics(state, { breathing: { upperTrace: [{ value: 0.5 }] } }, 100).breathTraceMs).toBe(100);
+    expect(adaptDecodedMetrics(state, null, 200).breathTraceMs).toBe(100);
+    expect(adaptDecodedMetrics(state, { breathing: { upperTrace: [{ value: NaN }] } }, 300).breathTraceMs).toBe(100);
+    expect(adaptDecodedMetrics(state, { breathing: { upperTrace: [{ value: 0.5 }] } }, 400).breathTraceMs).toBe(400);
+  });
+
   it('computes EAR accurately for open vs closed eyes', () => {
     const openEar = computeEarFromLandmarks(makeFakeLandmarks(0.32));
     const closedEar = computeEarFromLandmarks(makeFakeLandmarks(0.08));

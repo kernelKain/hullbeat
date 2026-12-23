@@ -60,6 +60,27 @@
 .debrief-content:has(.debrief-coaching) .debrief-chart {
   width: min(100%, max(280px, calc((100dvh - 2 * var(--bezel) - 410px) * 16 / 9)), 1320px);
 }
+.debrief-content:has(.debrief-mastery) .debrief-chart {
+  width: min(100%, max(280px, calc((100dvh - 2 * var(--bezel) - 326px) * 16 / 9)), 1320px);
+}
+.debrief-content:has(.debrief-mastery):has(.debrief-coaching) .debrief-chart {
+  width: min(100%, max(280px, calc((100dvh - 2 * var(--bezel) - 462px) * 16 / 9)), 1320px);
+}
+.debrief-mastery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  width: min(100%, 1400px);
+  margin: 0 auto;
+  padding: 7px 12px;
+  border: 1px solid #365f4d;
+  background: #0b1c15;
+  color: #b2e9d0;
+  font: 650 12px/1.4 var(--font-mono);
+}
+.debrief-mastery h2 { font-size: 12px; text-transform: uppercase; }
+.debrief-mastery strong { margin-left: 4px; padding: 1px 6px; border: 1px solid #abf8cf; color: #abf8cf; }
 .debrief-coaching {
   width: min(100%, 1400px);
   margin: 0 auto;
@@ -84,5 +105,7 @@
   .debrief-summary { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .debrief-summary > div:nth-child(n+4) { border-top: 1px solid #365f4d; }
   .debrief-summary > div:nth-child(4) { border-left: 0; }
-  .debrief-chart, .debrief-content:has(.debrief-coaching) .debrief-chart { width: 100%; }
+  .debrief-chart, .debrief-content:has(.debrief-coaching) .debrief-chart,
+  .debrief-content:has(.debrief-mastery) .debrief-chart,
+  .debrief-content:has(.debrief-mastery):has(.debrief-coaching) .debrief-chart { width: 100%; }
 }

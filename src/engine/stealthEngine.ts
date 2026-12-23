@@ -1,6 +1,8 @@
 import { SENSOR_STALE_MS, capTraceSamples, type DiveOutcome, type SensorErrorEvent } from '../shared/contracts';
 import {
   createBiometricWorld,
+  DEAD_SILENT_O2_MULTIPLIER,
+  DEAD_SILENT_RING_M,
   GATE_ALARM_NOISE_BONUS,
   GATE_BLOCK_OFFSET,
   stepBiometricGameplay,
@@ -26,6 +28,7 @@ export interface DiveInput {
   deployFlare?: boolean;
   sensor: NormalizedSample;
   breathBpm?: number | null;
+  breathFresh?: boolean;
   breathTrace: readonly number[];
   opticalHint: string;
   pingFired: boolean;
@@ -51,7 +54,8 @@ export interface ExplosionEvent {
   expiresMs: number;
 }
 
-export interface DiveState {
+export interface DiveState extends Pick<BiometricWorldState,
+  'breathHoldArmed' | 'flatBreathMs' | 'deadSilentActive' | 'deadSilentUses' | 'calmMs' | 'deepEchoPings'> {
   nowMs: number;
   lastSampleMs: number | null;
   elapsedMs: number;
@@ -275,6 +279,12 @@ export function createDive(nowMs = 0): DiveState {
     echo: null,
     pingUntilMs: 0,
     calmSync: bio.calmSync,
+    breathHoldArmed: bio.breathHoldArmed,
+    flatBreathMs: bio.flatBreathMs,
+    deadSilentActive: bio.deadSilentActive,
+    deadSilentUses: bio.deadSilentUses,
+    calmMs: bio.calmMs,
+    deepEchoPings: bio.deepEchoPings,
     silentBallastActive: bio.silentBallastActive,
     breathPhase: bio.breathPhase,
     depthTrim: bio.depthTrim,
@@ -308,11 +318,13 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const opticalHint = olderSample ? state.opticalHint : input.opticalHint;
   const tickMs = nowMs - state.nowMs;
   if (error && !(error.code === 'SENSOR_STALE' && error.recoverable)) {
-    return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false, status: 'SENSOR_ERROR', error };
+    return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false,
+      breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false, status: 'SENSOR_ERROR', error };
   }
   if (error || tickMs > SENSOR_STALE_MS || nowMs - lastSampleMs > SENSOR_STALE_MS
       || (state.status === 'SENSOR_STALE' && !freshSample)) {
-    return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false, status: 'SENSOR_STALE', error: error ?? state.error };
+    return { ...state, nowMs, lastSampleMs, opticalHint, velocity: { x: 0, y: 0 }, boosting: false,
+      breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false, status: 'SENSOR_STALE', error: error ?? state.error };
   }
   if (olderSample) return state;
 
@@ -333,6 +345,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
 
   let bio: BiometricWorldState = {
     calmSync: state.calmSync,
+    breathHoldArmed: state.breathHoldArmed,
+    flatBreathMs: state.flatBreathMs,
+    deadSilentActive: state.deadSilentActive,
+    deadSilentUses: state.deadSilentUses,
+    calmMs: state.calmMs,
+    deepEchoPings: state.deepEchoPings,
     silentBallastActive: state.silentBallastActive,
     breathPhase: state.breathPhase,
     depthTrim: state.depthTrim,
@@ -486,9 +504,13 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       deltaBpm,
       breathBpm: input.breathBpm ?? null,
       breathStd,
+      breathFresh: input.breathFresh && sensor.breathPenaltyEnabled,
       breathTrace: input.breathTrace,
       sensorMode: sensor.sensorMode,
       talking: cabinNoise || sensor.whisperStarted,
+      boosting,
+      noisy: elapsedMs < torpedoNoiseUntilMs || elapsedMs < bio.gateAlarmUntilMs
+        || Boolean(input.pingFired || eyeShutterEdge || input.deployFlare),
       eyeShutterFired: eyeShutterEdge,
     });
     eyeShutterEdge = false;
@@ -499,9 +521,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
 
     const activeNoise = (elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0)
       + (elapsedMs < bio.gateAlarmUntilMs ? GATE_ALARM_NOISE_BONUS : 0);
+    const deadSilent = bio.deadSilentActive && activeNoise === 0;
     const baseRing = (baseRingNoWeapon + activeNoise) * bio.ringMultiplier;
     inThermalPlume = state.thermalPlumes.some((plume) => touches(player, plume));
-    ringR = inThermalPlume ? Math.max(18, baseRing * 0.5) : Math.max(18, baseRing);
+    ringR = deadSilent ? DEAD_SILENT_RING_M : inThermalPlume ? Math.max(18, baseRing * 0.5) : Math.max(18, baseRing);
 
     const nextSector = sectorAt(player.x);
     const crossedBoundary = nextSector !== sector;
@@ -610,10 +633,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       echo: freshEcho,
       stunMs: leviathanStunMs,
       flare: nearestFlare,
+      deadSilent,
     }), predator);
     freshEcho = null;
-    const bioRegen = !boosting ? bio.oxygenRegenPerSec * dt : 0;
-    oxygen = Math.min(100, Math.max(0, oxygen - oxygenPerSecond * dt + bioRegen));
+    const bioRegen = !boosting && !deadSilent ? bio.oxygenRegenPerSec * dt : 0;
+    const oxygenBurn = oxygenPerSecond * dt * (deadSilent ? DEAD_SILENT_O2_MULTIPLIER : 1);
+    oxygen = Math.min(100, Math.max(0, oxygen - oxygenBurn + bioRegen));
 
     for (let i = 0; i < oxygenVents.length; i += 1) {
       const vent = oxygenVents[i]!;
@@ -642,8 +667,9 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       hullFlashUntilMs = elapsedMs + 1200;
     }
 
+    const passingBy = deadSilent && predator.state === 'INVESTIGATE_ECHO';
     if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS)
-        || Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE) {
+        || (!passingBy && Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE)) {
       hull = 0;
       outcome = 'HULL_BREACH';
     } else if (oxygen <= 0) {
@@ -709,6 +735,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     echo,
     pingUntilMs: freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs,
     calmSync: bio.calmSync,
+    breathHoldArmed: bio.breathHoldArmed,
+    flatBreathMs: bio.flatBreathMs,
+    deadSilentActive: bio.deadSilentActive,
+    deadSilentUses: bio.deadSilentUses,
+    calmMs: bio.calmMs,
+    deepEchoPings: bio.deepEchoPings,
     silentBallastActive: bio.silentBallastActive,
     breathPhase: bio.breathPhase,
     depthTrim: bio.depthTrim,

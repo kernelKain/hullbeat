@@ -101,6 +101,11 @@ export function DebriefScreen({
           <div><dt>Peak ΔBPM</dt><dd>+{log.peakDeltaBpm}</dd></div>
           <div><dt>Events</dt><dd>{log.events.length}</dd></div>
         </dl>
+        {log.composure && <section className="debrief-mastery" aria-labelledby="debrief-mastery-title">
+          <h2 id="debrief-mastery-title">Composure Mastery <strong>{log.composure.grade}</strong></h2>
+          <p>{log.composure.calmSeconds}s calm · {log.composure.silentGates}/3 silent gates · {log.composure.voiceCaches}/3 voice caches
+            {' · '}{log.composure.deepEchoPings} eye-shutter echoes · {log.composure.deadSilentUses} Dead Silent</p>
+        </section>}
         <figure className="debrief-chart">
           <canvas ref={drawing} width={STRIP_WIDTH} height={STRIP_HEIGHT}
             aria-label="Naval sonar strip chart of the route, events, pulse, and respiration stability" role="img" />

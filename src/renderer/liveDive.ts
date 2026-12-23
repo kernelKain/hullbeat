@@ -19,6 +19,7 @@ const EMPTY_FRAME: BiometricFrame = {
   breathBpm: null, breathConf: 0, breathStable: false, breathTrace: [], isTalking: false,
   isBlinking: false, earScore: null, opticalCode: 0, opticalHint: '', sensorMode: 'IDLE',
 };
+const CHEST_FRESH_MS = 500;
 
 export class LiveDive implements DiveSession {
   private held = false;
@@ -169,6 +170,9 @@ export class LiveDive implements DiveSession {
     const base = previous.status === 'SENSOR_STALE' && previous.lastSampleMs === null
       ? nowMs
       : previous.lastSampleMs === null ? sensor.monoMs : this.nowMs;
+    const chestMs = this.frame.breathTraceMs;
+    const breathFresh = chestMs != null && chestMs <= nowMs && nowMs - chestMs <= CHEST_FRESH_MS
+      && this.frame.breathStable && this.frame.opticalCode === 0;
     const dive = stepDive({
       ...previous,
       nowMs: base,
@@ -182,6 +186,7 @@ export class LiveDive implements DiveSession {
       deployFlare,
       sensor: { ...sensor, whisperStarted },
       breathBpm: this.frame.breathBpm,
+      breathFresh,
       breathTrace: this.frame.breathTrace,
       opticalHint: this.frame.opticalHint,
       pingFired,

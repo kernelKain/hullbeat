@@ -110,6 +110,27 @@ describe('LiveDive', () => {
     expect(dive.tick(0, idle).frame.sensorMode).toBe('FULL_TELEMETRY');
   });
 
+  it('uses fresh chest packets for Dead Silent and drops the mode when only cached traces arrive', () => {
+    const sensor = new SensorNormalizer();
+    sensor.update(frame(0));
+    sensor.update(frame(12_000));
+    const warmed = sensor.update(frame(30_000));
+    const dive = new LiveDive(1, sensor, warmed);
+    dive.pushFrame(frame(30_050, { breathTraceMs: EPOCH + 30_050, breathTrace: [0, .1, .3, .4, .5, .6] }));
+    dive.tick(50, idle);
+    const flat = [.5, .5, .5, .5, .5, .5];
+    for (let t = 30_100; t < 32_600; t += 50) {
+      dive.pushFrame(frame(t, { breathTraceMs: EPOCH + t, breathTrace: flat }));
+      dive.tick(50, idle);
+    }
+    expect(dive.tick(0, idle).dive.deadSilentActive).toBe(true);
+    for (let t = 32_600; t <= 33_100; t += 50) {
+      dive.pushFrame(frame(t, { breathTraceMs: EPOCH + 32_550, breathTrace: flat }));
+      dive.tick(50, idle);
+    }
+    expect(dive.tick(0, idle).dive).toMatchObject({ status: 'ACTIVE_DIVE', deadSilentActive: false, deadSilentUses: 1 });
+  });
+
   it('pauses on a stale gap and resumes on a new frame without catching up time or oxygen', () => {
     const dive = new LiveDive();
     dive.pushFrame(frame(0));

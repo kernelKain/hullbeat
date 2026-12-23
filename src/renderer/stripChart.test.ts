@@ -65,9 +65,14 @@ describe('stripChart', () => {
     const { ctx, labels } = surface();
     const canvas = { width: 0, height: 0, getContext: vi.fn(() => ctx), toDataURL: vi.fn(() => 'data:image/png;base64,fixture') };
     vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
-    expect(renderStripChartPng(base, { synthetic: true })).toBe('data:image/png;base64,fixture');
+    const log: DiveSessionLog = {
+      ...base, composure: { grade: 'A', calmSeconds: 81, silentGates: 2, voiceCaches: 1, deepEchoPings: 1, deadSilentUses: 1 },
+    };
+    expect(renderStripChartPng(log, { synthetic: true })).toBe('data:image/png;base64,fixture');
     expect([canvas.width, canvas.height, STRIP_WIDTH, STRIP_HEIGHT]).toEqual([1600, 900, 1600, 900]);
     expect(canvas.toDataURL).toHaveBeenCalledWith('image/png');
     expect(labels).toContain('FIXTURE SIMULATION');
+    expect(labels).toContain('COMPOSURE');
+    expect(labels).toContain('CALM 81s · GATES 2/3 · CACHES 1/3 · ECHO 1 · DEAD SILENT 1');
   });
 });

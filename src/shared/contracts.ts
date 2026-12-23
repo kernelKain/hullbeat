@@ -16,6 +16,7 @@ export type PredatorState = 'PATROL' | 'INVESTIGATE_ECHO' | 'HUNT' | 'RETREAT';
 export type ShutterState = 'EYES_OPEN' | 'SHUTTER_ARMED' | 'PING_FIRED' | 'COOLDOWN';
 
 export type SilentRunningGrade = 'S' | 'A' | 'B' | 'C' | 'BREACH';
+export type ComposureGrade = Exclude<SilentRunningGrade, 'BREACH'>;
 
 export type DiveOutcome = 'EXTRACTED' | 'HULL_BREACH' | 'O2_DEPLETED' | 'ABORTED';
 
@@ -63,6 +64,7 @@ export interface BiometricFrame {
   breathConf: number;
   breathStable: boolean;
   breathTrace: number[];
+  breathTraceMs?: number | null;
   isTalking: boolean;
   isBlinking: boolean;
   earScore: number | null;
@@ -129,6 +131,14 @@ export interface DiveSessionLog {
   track: DiveTrackPoint[];
   bioSeries: DiveBioSample[];
   events: DiveEvent[];
+  composure?: {
+    grade: ComposureGrade;
+    calmSeconds: number;
+    silentGates: number;
+    voiceCaches: number;
+    deepEchoPings: number;
+    deadSilentUses: number;
+  };
 }
 
 export interface PreloadAPI {

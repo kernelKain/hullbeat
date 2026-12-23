@@ -1056,10 +1056,11 @@ export class AbyssalScene {
     exhaust.material.opacity = dive.boosting ? 0.51 + 0.1 * Math.sin(t * 23) : 0.1 + speed / 720;
     exhaust.scale.y = dive.boosting ? 1.55 : 0.7;
 
-    const scaledIntensity = headlightIntensity(BASE_HEADLIGHT_INTENSITY, brownoutFactor);
+    const headlightFactor = brownoutFactor * (dive.deadSilentActive ? 0.72 : 1);
+    const scaledIntensity = headlightIntensity(BASE_HEADLIGHT_INTENSITY, headlightFactor);
     for (const light of headlights) light.intensity = scaledIntensity;
     beamMat.uniforms.uTime.value = t;
-    beamMat.uniforms.uOpacity.value = 0.18 * clamp(brownoutFactor, 0.15, 1);
+    beamMat.uniforms.uOpacity.value = 0.18 * clamp(headlightFactor, 0.15, 1);
     beamMat.uniforms.uColor.value.setHex(dive.silentBallastActive ? 0x52ffcf : 0x7efcf0);
 
     const speedNorm = clamp(speed / MOVE_PER_SECOND, 0, 1.65);

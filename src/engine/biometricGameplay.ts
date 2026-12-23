@@ -1,4 +1,4 @@
-import type { SensorMode } from '../shared/contracts';
+import type { ComposureGrade, SensorMode } from '../shared/contracts';
 import { roadFeatureY } from './canyonNetwork';
 import type { Point } from './predatorAi';
 
@@ -22,6 +22,12 @@ export interface ResonanceCache {
 }
 
 export interface BiometricWorldState {
+  breathHoldArmed: boolean;
+  flatBreathMs: number;
+  deadSilentActive: boolean;
+  deadSilentUses: number;
+  calmMs: number;
+  deepEchoPings: number;
   calmSync: number; // 0..1
   silentBallastActive: boolean;
   breathPhase: BreathPhase;
@@ -44,6 +50,9 @@ export interface BiometricStepInput {
   nowMs: number;
   player: Point;
   pushingForward?: boolean;
+  boosting?: boolean;
+  breathFresh?: boolean;
+  noisy?: boolean;
   deltaBpm: number | null;
   breathBpm: number | null;
   breathStd: number | null;
@@ -59,6 +68,10 @@ export const GATE_ALARM_NOISE_BONUS = 180;
 export const GATE_ALARM_MS = 4500;
 export const DEEP_ECHO_MS = 6500;
 export const VOICE_CACHE_RANGE = 110;
+export const DEAD_SILENT_CHARGE_MS = 2200;
+export const DEAD_SILENT_WINDOW_MS = 6500;
+export const DEAD_SILENT_RING_M = 10;
+export const DEAD_SILENT_O2_MULTIPLIER = 2.4;
 const GATE_SYNC_RATE = 0.4; // 2.5s calm hold -> unlock
 const GATE_BYPASS_RATE = 0.85; // ~1.2s forced push -> emergency alarm bypass
 const CALM_CHARGE_RATE = 0.28;
@@ -67,6 +80,16 @@ const SILENT_BALLAST_THRESHOLD = 0.65;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
+}
+
+export function computeComposureGrade({ calmSeconds, totalSeconds, gateSilentUnlocks, breached }: {
+  calmSeconds: number; totalSeconds: number; gateSilentUnlocks: number; breached: boolean;
+}): ComposureGrade {
+  const uptime = totalSeconds > 0 ? calmSeconds / totalSeconds : 0;
+  if (!breached && uptime >= 0.75 && gateSilentUnlocks >= 3) return 'S';
+  if (!breached && uptime >= 0.55 && gateSilentUnlocks >= 2) return 'A';
+  if (!breached && uptime >= 0.35) return 'B';
+  return 'C';
 }
 
 export function computeBreathPhase(trace: readonly number[]): BreathPhase {
@@ -82,6 +105,12 @@ export function computeBreathPhase(trace: readonly number[]): BreathPhase {
 
 export function createBiometricWorld(): BiometricWorldState {
   return {
+    breathHoldArmed: false,
+    flatBreathMs: 0,
+    deadSilentActive: false,
+    deadSilentUses: 0,
+    calmMs: 0,
+    deepEchoPings: 0,
     calmSync: 0,
     silentBallastActive: false,
     breathPhase: 'STEADY',
@@ -148,6 +177,18 @@ export function stepBiometricGameplay(
     (input.breathBpm !== null && input.breathBpm > 20)
     || (input.breathStd !== null && input.breathStd > 1.0)
   );
+  const tail = input.breathTrace.slice(-6);
+  const holdSignal = input.breathFresh && input.sensorMode === 'FULL_TELEMETRY' && tail.length === 6
+    && tail.every(Number.isFinite) && input.breathBpm !== null && input.breathBpm > 0
+    && input.deltaBpm !== null && input.deltaBpm <= 6
+    && !input.talking && !input.boosting && !input.noisy;
+  const tailRange = holdSignal ? Math.max(...tail) - Math.min(...tail) : Infinity;
+  const movingChest = holdSignal && tailRange >= 0.055;
+  const breathHoldArmed = Boolean(holdSignal && (movingChest || (state.breathHoldArmed && tailRange <= 0.025)));
+  const endOfHold = DEAD_SILENT_CHARGE_MS + DEAD_SILENT_WINDOW_MS;
+  const flatBreathMs = breathHoldArmed && tailRange <= 0.025
+    ? Math.min(endOfHold, state.flatBreathMs + Math.max(0, input.dtMs)) : 0;
+  const deadSilentActive = flatBreathMs >= DEAD_SILENT_CHARGE_MS && flatBreathMs < endOfHold;
 
   let calmSync = state.calmSync;
   if (dt > 0) {
@@ -238,6 +279,12 @@ export function stepBiometricGameplay(
     : state.deepEchoUntilMs;
 
   return {
+    breathHoldArmed,
+    flatBreathMs,
+    deadSilentActive,
+    deadSilentUses: state.deadSilentUses + Number(deadSilentActive && !state.deadSilentActive),
+    calmMs: state.calmMs + (silentBallastActive && pulseRelaxed && !input.talking ? Math.max(0, input.dtMs) : 0),
+    deepEchoPings: state.deepEchoPings + Number(input.eyeShutterFired),
     calmSync,
     silentBallastActive,
     breathPhase,

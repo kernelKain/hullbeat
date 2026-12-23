@@ -1,11 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeBreathPhase,
+  computeComposureGrade,
   createBiometricWorld,
   stepBiometricGameplay,
+  type BiometricStepInput,
 } from './biometricGameplay';
 
+const holdInput: BiometricStepInput = {
+  dtMs: 50, nowMs: 0, player: { x: 200, y: 0 }, deltaBpm: 2,
+  breathBpm: 12, breathStd: 0, breathTrace: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5],
+  breathFresh: true, sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+};
+
 describe('biometricGameplay', () => {
+  it('arms on real chest motion, activates after 2.2s and caps each hold at 6.5s', () => {
+    let world = stepBiometricGameplay(createBiometricWorld(), { ...holdInput, breathTrace: [0, .1, .3, .4, .5, .6] });
+    for (let t = 50; t <= 2150; t += 50) world = stepBiometricGameplay(world, { ...holdInput, nowMs: t });
+    expect(world.deadSilentActive).toBe(false);
+    world = stepBiometricGameplay(world, { ...holdInput, nowMs: 2200 });
+    expect(world).toMatchObject({ deadSilentActive: true, deadSilentUses: 1 });
+    for (let t = 2250; t < 8700; t += 50) world = stepBiometricGameplay(world, { ...holdInput, nowMs: t });
+    expect(world.deadSilentActive).toBe(true);
+    for (let t = 8700; t < 11500; t += 50) world = stepBiometricGameplay(world, { ...holdInput, nowMs: t });
+    expect(world).toMatchObject({ deadSilentActive: false, deadSilentUses: 1 });
+  });
+
+  it.each([
+    { breathFresh: false }, { talking: true }, { boosting: true }, { deltaBpm: null },
+    { sensorMode: 'PULSE_ACOUSTIC_DEGRADED' as const },
+  ])('cannot engage Dead Silent when the input is unsuitable (%j)', (patch) => {
+    let world = stepBiometricGameplay(createBiometricWorld(), { ...holdInput, breathTrace: [0, .1, .3, .4, .5, .6] });
+    for (let t = 50; t <= 2500; t += 50) world = stepBiometricGameplay(world, { ...holdInput, nowMs: t, ...patch });
+    expect(world).toMatchObject({ deadSilentActive: false, deadSilentUses: 0 });
+  });
+
+  it('does not treat an initially flat camera signal as a hold', () => {
+    let world = createBiometricWorld();
+    for (let t = 50; t <= 2500; t += 50) world = stepBiometricGameplay(world, { ...holdInput, nowMs: t });
+    expect(world.deadSilentActive).toBe(false);
+  });
+
+  it('grades composure from calm uptime and silent gates, with breaches at C', () => {
+    expect(computeComposureGrade({ calmSeconds: 40, totalSeconds: 50, gateSilentUnlocks: 3, breached: false })).toBe('S');
+    expect(computeComposureGrade({ calmSeconds: 30, totalSeconds: 50, gateSilentUnlocks: 2, breached: false })).toBe('A');
+    expect(computeComposureGrade({ calmSeconds: 20, totalSeconds: 50, gateSilentUnlocks: 0, breached: false })).toBe('B');
+    expect(computeComposureGrade({ calmSeconds: 49, totalSeconds: 50, gateSilentUnlocks: 3, breached: true })).toBe('C');
+  });
+
   it('detects inhale/exhale phase and charges Bio-Calm Silent Ballast on steady slow breathing', () => {
     const traceInhale = [0, 0.2, 0.4, 0.65, 0.85, 0.95];
     const traceExhale = [0.95, 0.8, 0.55, 0.3, 0.1, -0.1];
