@@ -37,6 +37,17 @@ afterEach(async () => {
 });
 
 describe('DiveStore', () => {
+  it('round-trips console debrief metadata without accepting malformed counters', async () => {
+    const gateSignals = { EYES: 1, VOICE: 2, PULSE: 2, BREATH: 1 };
+    const summary = { ...log, gateSignals, synthetic: false, unranked: false, dontLookClears: 1, dontLookStrikes: 0, flinchCount: 0 };
+    const result = await store.exportDive(summary, png);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(JSON.parse(await readFile(result.data.jsonPath, 'utf8'))).toEqual(summary);
+    for (const invalid of [{ dontLookClears: -1 }, { dontLookStrikes: 0.5 }, { flinchCount: NaN }, { unranked: 0 },
+      { synthetic: 'false' }, { gateSignals: { ...gateSignals, EYES: -1 } }, { gateSignals: { ...gateSignals, PULSE: 50 } }]) {
+      expect(await store.exportDive({ ...summary, ...invalid }, png)).toMatchObject({ code: 'INVALID_PAYLOAD' });
+    }
+  });
   it('lists and deletes zero files when the dives directory has not been created', async () => {
     expect(await store.listLocalLogCount()).toEqual({ ok: true, data: 0 });
     expect(await store.deleteAllLocalLogs()).toEqual({ ok: true, data: 0 });
@@ -66,6 +77,11 @@ describe('DiveStore', () => {
     const result = await store.exportDive(caldera, png);
     expect(result.ok).toBe(true);
     if (result.ok) expect(JSON.parse(await readFile(result.data.jsonPath, 'utf8'))).toEqual(caldera);
+    const withDifficulty = { ...caldera, difficulty: 'touch_grass' as const, assisted: true };
+    const diffResult = await store.exportDive(withDifficulty, png);
+    expect(diffResult.ok).toBe(true);
+    if (diffResult.ok) expect(JSON.parse(await readFile(diffResult.data.jsonPath, 'utf8'))).toEqual(withDifficulty);
+    expect(await store.exportDive({ ...caldera, difficulty: 'invalid' }, png)).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
     for (const levelId of [1, 2, 4]) {
       expect(await store.exportDive({ ...caldera, levelId }, png)).toMatchObject({ ok: false, code: 'INVALID_PAYLOAD' });
     }

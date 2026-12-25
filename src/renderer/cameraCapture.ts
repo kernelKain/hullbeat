@@ -1,10 +1,8 @@
-import {
-  analyzeFrameLighting,
-  CameraOptimizer,
-  tuneCameraTrack,
-  type CameraLightStats,
-  type CameraPreset,
-} from './cameraOptimizer';
+import { tuneCameraTrack, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
+import type { FrameReaderCommand, FrameReaderEvent } from './frameReader';
+import { FrameTuner, type FrameReport } from './frameTuner';
+
+type FrameProcessor = new (init: { track: MediaStreamTrack; maxBufferSize?: number }) => { readable: ReadableStream<VideoFrame> };
 
 export interface CameraPumpOptions {
   videoEl: HTMLVideoElement;
@@ -16,19 +14,26 @@ export interface CameraPumpOptions {
   onFrameBuffer: (rgba: ArrayBuffer, width: number, height: number, tsUs: number) => Promise<void>;
   onLowLightChange: (lowLight: boolean) => void;
   onLightStats?: (stats: CameraLightStats) => void;
+  /** Hands a port to the desktop app so frames skip the render thread. Without it, onFrameBuffer is used. */
+  connectFramePort?: (port: MessagePort) => void;
+  onFrameRejected?: (code: string, message: string) => void;
+  /** Asks the desktop app to stop the named webcam lowering its frame rate in dim light. */
+  holdFrameRate?: (cameraLabel: string) => Promise<boolean>;
   onError: (msg: string) => void;
 }
 
 export interface CameraPumpHandle {
   stream: MediaStream;
+  /** Resolves false when the camera cannot sustain SmartSpectra's 25 FPS minimum. */
+  ready: Promise<boolean>;
   setPreset: (preset: CameraPreset) => void;
   stop: () => void;
 }
 
-const LIGHT_SAMPLE_INTERVAL_MS = 500;
-const PUSH_FPS_WINDOW_MS = 1000;
-const LOW_LIGHT_LUMA = 60;
-const RECOVERED_LIGHT_LUMA = 72;
+const FRAME_BUFFER_SIZE = 8;
+const MAX_MEDIAN_GAP_US = 39_000;
+const SETTLE_WINDOWS = 4;
+const READY_TIMEOUT_MS = 10_000;
 
 export async function startCameraPump(options: CameraPumpOptions): Promise<CameraPumpHandle> {
   const width = options.width ?? 640;
@@ -37,14 +42,26 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
   const { signal, videoEl } = options;
   signal?.throwIfAborted();
 
-  const stream = await navigator.mediaDevices.getUserMedia({
+  const requestStream = (strictFps: boolean) => navigator.mediaDevices.getUserMedia({
     video: {
       width: { ideal: width },
       height: { ideal: height },
-      frameRate: { ideal: targetFps, min: Math.min(20, targetFps), max: targetFps },
+      frameRate: strictFps
+        ? { ideal: targetFps, min: Math.min(25, targetFps), max: targetFps }
+        : { ideal: targetFps },
     },
     audio: false,
   });
+  let stream: MediaStream;
+  try {
+    stream = await requestStream(true);
+  } catch (error) {
+    if (error && typeof error === 'object' && 'name' in error && error.name === 'OverconstrainedError') {
+      stream = await requestStream(false);
+    } else {
+      throw error;
+    }
+  }
 
   let released = false;
   const release = () => {
@@ -78,109 +95,149 @@ export async function startCameraPump(options: CameraPumpOptions): Promise<Camer
 
   let stopped = false;
   let inFlight = false;
-  let videoFrameId: number | undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let lastLightSampleMs = -Infinity;
-  let firstPushMs: number | undefined;
-  const pushTimes: number[] = [];
+  let pendingPush = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let lowLight: boolean | undefined;
+  const frameIntervalMs = 1000 / targetFps;
+  let preset = options.preset ?? 'auto';
+  const track = stream.getVideoTracks()[0];
   let exposureRequested = false;
-  const optimizer = new CameraOptimizer(options.preset ?? 'auto');
+  let tuner: FrameTuner | undefined;
   const epochOffsetUs = Date.now() * 1000 - Math.round(performance.now() * 1000);
   let lastTsUs = 0;
 
-  const tick = (nowMs: number) => {
-    if (stopped) return;
-    if (inFlight || videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+  let rateHold: 'idle' | 'requesting' | 'held' | 'unsupported' = 'idle';
+  let slowWindows = 0;
+  let settleReady: (ok: boolean) => void = () => {};
+  const ready = new Promise<boolean>((resolve) => { settleReady = resolve; });
+  const readyDeadline = setTimeout(() => settleReady(false), READY_TIMEOUT_MS);
 
+  const watchFrameRate = (medianGapUs: number) => {
+    if (medianGapUs <= MAX_MEDIAN_GAP_US) {
+      slowWindows = 0;
+      settleReady(true);
+    } else if (rateHold === 'idle') {
+      rateHold = 'requesting';
+      void (options.holdFrameRate?.(track?.label ?? '') ?? Promise.resolve(false)).catch(() => false).then((held) => {
+        rateHold = held ? 'held' : 'unsupported';
+        if (!held) settleReady(false);
+      });
+    } else if (rateHold === 'held') {
+      slowWindows += 1;
+      if (slowWindows >= SETTLE_WINDOWS) settleReady(false);
+    }
+  };
+
+  const handleReport = ({ stats, dim }: FrameReport) => {
+    const needsExposure = dim || stats.backlit || preset === 'lowlight';
+    if (track && (lowLight === undefined || (needsExposure && !exposureRequested))) {
+      void tuneCameraTrack(track, preset, needsExposure);
+      exposureRequested = needsExposure;
+    }
+    if (dim !== lowLight) {
+      lowLight = dim;
+      options.onLowLightChange(dim);
+    }
+    options.onLightStats?.(stats);
+  };
+
+  const tick = () => {
+    if (stopped || videoEl.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return;
+    if (inFlight) {
+      pendingPush = true;
+      return;
+    }
     const vw = videoEl.videoWidth || width;
     const vh = videoEl.videoHeight || height;
     if (canvas.width !== vw || canvas.height !== vh) {
       canvas.width = vw;
       canvas.height = vh;
     }
-
     ctx.drawImage(videoEl, 0, 0, vw, vh);
-    const img = ctx.getImageData(0, 0, vw, vh);
-    firstPushMs ??= nowMs;
-    while ((pushTimes[0] ?? Infinity) <= nowMs - PUSH_FPS_WINDOW_MS) pushTimes.shift();
-    pushTimes.push(nowMs);
-    if (nowMs - lastLightSampleMs >= LIGHT_SAMPLE_INTERVAL_MS) {
-      lastLightSampleMs = nowMs;
-      const lighting = analyzeFrameLighting(img.data, vw, vh);
-      const gain = optimizer.updateGain(lighting.faceLuma, nowMs, lighting);
-      const dim = lighting.faceLuma < (lowLight ? RECOVERED_LIGHT_LUMA : LOW_LIGHT_LUMA);
-      if (dim && !exposureRequested) {
-        exposureRequested = true;
-        const track = stream.getVideoTracks()[0];
-        if (track) void tuneCameraTrack(track, optimizer.getPreset());
-      }
-      if (dim !== lowLight) {
-        lowLight = dim;
-        options.onLowLightChange(dim);
-      }
-      const preset = optimizer.getPreset();
-      const elapsedMs = nowMs - firstPushMs;
-      const pushFps = elapsedMs === 0 ? 0 : Math.round(elapsedMs < PUSH_FPS_WINDOW_MS
-        ? (pushTimes.length - 1) * 1000 / elapsedMs : pushTimes.length);
-      options.onLightStats?.({
-        luma: Math.round(lighting.faceLuma),
-        bgLuma: Math.round(lighting.bgLuma),
-        backlit: lighting.backlit,
-        gain, preset, pushFps,
-        statusLabel: lighting.backlit
-          ? preset === 'raw' ? 'BACKLIT · USE FRONT LIGHT' : 'BACKLIT · SHADOW LIFT ON'
-          : dim ? 'LOW LIGHT · USE FRONT LIGHT' : 'CLEAR',
-      });
-    }
-
-    const copy = img.data.buffer.slice(0);
-    optimizer.applyInPlace(new Uint8ClampedArray(copy));
-
-    const rawTsUs = epochOffsetUs + Math.round(performance.now() * 1000);
-    const tsUs = rawTsUs > lastTsUs ? rawTsUs : lastTsUs + 1;
-    lastTsUs = tsUs;
-
+    const rgba = new Uint8ClampedArray(ctx.getImageData(0, 0, vw, vh).data);
     inFlight = true;
-    void options
-      .onFrameBuffer(copy, vw, vh, tsUs)
-      .catch((err) => {
-        if (!stopped) {
-          options.onError(err instanceof Error ? err.message : 'Frame push failed.');
-        }
-      })
-      .finally(() => {
-        inFlight = false;
-      });
+    tuner ??= new FrameTuner(preset);
+    const report = tuner.process(rgba, vw, vh, performance.now());
+    if (report) handleReport(report);
+    lastTsUs = Math.max(epochOffsetUs + Math.round(performance.now() * 1000), lastTsUs + 1);
+    void options.onFrameBuffer(rgba.buffer, vw, vh, lastTsUs).catch((err) => {
+      if (!stopped) options.onError(err instanceof Error ? err.message : 'Frame push failed.');
+    }).finally(() => {
+      inFlight = false;
+      if (pendingPush && !stopped) {
+        pendingPush = false;
+        tick();
+      }
+    });
   };
 
-  if (typeof videoEl.requestVideoFrameCallback === 'function') {
-    const nextVideoFrame: VideoFrameRequestCallback = (nowMs) => {
+  let nextTickMs = performance.now() + frameIntervalMs;
+  const scheduleNext = () => {
+    if (stopped) return;
+    const now = performance.now();
+    if (nextTickMs < now - frameIntervalMs) nextTickMs = now;
+    const delay = Math.max(1, Math.round(nextTickMs - now));
+    timer = setTimeout(() => {
       if (stopped) return;
-      videoFrameId = videoEl.requestVideoFrameCallback(nextVideoFrame);
-      tick(nowMs);
+      nextTickMs += frameIntervalMs;
+      tick();
+      scheduleNext();
+    }, delay);
+  };
+
+  const startCanvasCapture = () => {
+    nextTickMs = performance.now() + frameIntervalMs;
+    settleReady(true);
+    scheduleNext();
+  };
+
+  // Capture runs in a worker so heavy 3D frames cannot delay it below SmartSpectra's 25 FPS minimum.
+  const Processor = (globalThis as { MediaStreamTrackProcessor?: FrameProcessor }).MediaStreamTrackProcessor;
+  let worker: Worker | undefined;
+  const command = (message: FrameReaderCommand, transfer: Transferable[] = []) => worker?.postMessage(message, transfer);
+  if (Processor && track && options.connectFramePort) {
+    const { port1, port2 } = new MessageChannel();
+    const fail = (message: string, started: boolean) => {
+      if (stopped || !worker) return;
+      worker.terminate();
+      worker = undefined;
+      if (started) options.onError(message);
+      else startCanvasCapture();
     };
-    videoFrameId = videoEl.requestVideoFrameCallback(nextVideoFrame);
-  } else {
-    timer = setInterval(() => tick(performance.now()), Math.floor(1000 / targetFps));
-  }
+    worker = new Worker(new URL('./frameReader.worker.ts', import.meta.url), { type: 'module' });
+    worker.onerror = () => fail('Camera worker failed.', false);
+    worker.onmessage = ({ data }: MessageEvent<FrameReaderEvent>) => {
+      if (stopped) return;
+      if (data.type === 'report') handleReport(data);
+      else if (data.type === 'rate') watchFrameRate(data.medianGapUs);
+      else if (data.type === 'rejected') options.onFrameRejected?.(data.code, data.message);
+      else fail(data.message, data.started);
+    };
+    options.connectFramePort(port2);
+    const frames = new Processor({ track, maxBufferSize: FRAME_BUFFER_SIZE }).readable;
+    command({ type: 'start', frames, sink: port1, preset }, [frames, port1]);
+  } else startCanvasCapture();
 
   const stop = () => {
     if (stopped) return;
     stopped = true;
     signal?.removeEventListener('abort', stop);
-    if (videoFrameId !== undefined) videoEl.cancelVideoFrameCallback(videoFrameId);
-    if (timer !== undefined) clearInterval(timer);
+    if (timer !== undefined) clearTimeout(timer);
+    worker?.terminate();
+    clearTimeout(readyDeadline);
+    settleReady(false);
     release();
   };
   signal?.addEventListener('abort', stop, { once: true });
 
   return {
     stream,
-    setPreset: (preset: CameraPreset) => {
-      optimizer.setPreset(preset);
-      const track = stream.getVideoTracks()[0];
-      if (track) void tuneCameraTrack(track, preset);
+    ready,
+    setPreset: (next: CameraPreset) => {
+      preset = next;
+      tuner?.setPreset(next);
+      command({ type: 'preset', preset: next });
+      if (track) void tuneCameraTrack(track, preset, lowLight || preset === 'lowlight');
     },
     stop,
   };

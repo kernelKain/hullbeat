@@ -56,14 +56,22 @@ describe('interactive strip chart', () => {
 });
 
 describe('debrief navigation', () => {
-  function dive(levelId: 1 | 2 | 3, outcome: DiveSessionLog['outcome'] = 'EXTRACTED') {
-    return { levelId, outcome };
+  function dive(levelId: 1 | 2 | 3, difficulty: DiveSessionLog['difficulty'] = 'tryhard', outcome: DiveSessionLog['outcome'] = 'EXTRACTED') {
+    return { levelId, difficulty, outcome };
   }
-  it('promotes the next mission only after extraction, and never skips the campaign end', () => {
-    expect(getDebriefNavigation(dive(1), true, false)).toEqual({ replay: 1, next: 2, campaignCleared: false, launch: 'fixture' });
-    expect(getDebriefNavigation(dive(2), false, true)).toEqual({ replay: 2, next: 3, campaignCleared: false, launch: 'fast' });
-    expect(getDebriefNavigation(dive(3), false, false)).toEqual({ replay: 3, next: null, campaignCleared: true, launch: 'approval' });
-    expect(getDebriefNavigation(dive(2, 'ABORTED'), false, false)).toEqual({ replay: 2, next: null, campaignCleared: false, launch: 'approval' });
-    expect(getDebriefNavigation({ outcome: 'EXTRACTED' }, true, false).next).toBeNull();
+  it('suggests the next difficulty after extraction and stops at Touch Grass', () => {
+    expect(getDebriefNavigation(dive(1, 'casual'), true, false)).toEqual({
+      replay: 1, difficulty: 'casual', nextDifficulty: 'tryhard', topDifficultyCleared: false, launch: 'fixture',
+    });
+    expect(getDebriefNavigation(dive(2, 'tryhard'), false, true)).toEqual({
+      replay: 2, difficulty: 'tryhard', nextDifficulty: 'no_mercy', topDifficultyCleared: false, launch: 'fast',
+    });
+    expect(getDebriefNavigation(dive(3, 'touch_grass'), false, false)).toEqual({
+      replay: 3, difficulty: 'touch_grass', nextDifficulty: null, topDifficultyCleared: true, launch: 'approval',
+    });
+    expect(getDebriefNavigation(dive(2, 'no_mercy', 'ABORTED'), false, false)).toEqual({
+      replay: 2, difficulty: 'no_mercy', nextDifficulty: null, topDifficultyCleared: false, launch: 'approval',
+    });
+    expect(getDebriefNavigation({ outcome: 'EXTRACTED' }, true, false).nextDifficulty).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 import type { PredatorState } from '../shared/contracts';
+import { DEFAULT_DIFFICULTY, DIFFICULTIES, type DifficultyId } from './difficulty';
 import type { Sector } from './predatorAi';
 
 export type ScareEventType =
@@ -20,6 +21,7 @@ export interface ScareDirectorInput {
   deltaBpm: number | null;
   breathStd: number | null;
   reducedMotion: boolean;
+  difficulty?: DifficultyId;
   active: boolean;
 }
 
@@ -144,11 +146,16 @@ export class ScareDirector {
 
     // 2. Check eligible scare triggers (fair cooldowns + global spacing)
     let triggered: ScareEvent | null = null;
-    const globalReady = nowMs - this.lastScareMs >= GLOBAL_SPACING_MS;
+    const diffSpec = DIFFICULTIES[input.difficulty ?? DEFAULT_DIFFICULTY];
+    const isCalm = deltaBpm !== null && Number.isFinite(deltaBpm) && deltaBpm <= 4;
+    const effectiveGap = Math.max(GLOBAL_SPACING_MS, Math.round(diffSpec.scareGapMs * (isCalm ? 0.72 : 1)));
+    const strength = diffSpec.scareStrength;
+    const globalReady = nowMs - this.lastScareMs >= effectiveGap;
 
     if (predatorState === 'HUNT' && Number.isFinite(predatorDist) && predatorDist < AMBUSH_RANGE
         && nowMs - this.lastAmbushMs >= AMBUSH_COOLDOWN_MS) {
-      const intensity = Math.max(0.65, Math.min(1, 1 - predatorDist / 100));
+      const baseIntensity = Math.max(0.65, Math.min(1, 1 - predatorDist / 100));
+      const intensity = Math.max(0.45, Math.min(1, baseIntensity * Math.min(1.15, 0.35 + strength)));
       triggered = {
         type: 'AMBUSH_LUNGE',
         stinger: 'ambush',
@@ -164,7 +171,7 @@ export class ScareDirector {
       triggered = {
         type: 'SILHOUETTE_PASS',
         stinger: 'silhouette',
-        intensity: 0.72,
+        intensity: Math.min(1, 0.72 * Math.max(0.5, strength)),
         strobeFlash: false,
         label: 'UNIDENTIFIED SHADOW ACROSS FLOODLIGHTS',
       };
@@ -209,7 +216,7 @@ export class ScareDirector {
     // 3. Compute continuous visual output parameters for 3D scene & HUD
     let shakeIntensity = 0;
     if (!reducedMotion && nowMs < this.ambushUntilMs) {
-      shakeIntensity = Math.max(0, (this.ambushUntilMs - nowMs) / AMBUSH_DURATION_MS) * 0.85;
+      shakeIntensity = Math.max(0, (this.ambushUntilMs - nowMs) / AMBUSH_DURATION_MS) * 0.85 * Math.min(1.15, 0.35 + strength);
     } else if (!reducedMotion && nowMs < this.brownoutUntilMs) {
       shakeIntensity = Math.max(0, (this.brownoutUntilMs - nowMs) / BROWNOUT_DURATION_MS) * 0.25;
     }

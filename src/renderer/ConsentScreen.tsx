@@ -24,6 +24,8 @@ const DISCLOSURES = [
   { Icon: LockKeyhole, name: 'Local-only frame processing', text: 'Raw camera frames are processed in local RAM. They are never saved to disk or uploaded.' },
   { Icon: Radio, name: 'Telemetry off by default', text: 'Presage SmartSpectra telemetry stays off unless you explicitly opt in for this dive.' },
   { Icon: ShieldCheck, name: 'Non-Medical Interactive Game', text: 'Non-medical interactive game only — Hullbeat does not diagnose, treat, or evaluate any health condition.' },
+  { Icon: CircleAlert, name: 'Flashing-Image & Horror Warning', text: 'Dives include sudden floodlight flickers, ambush alerts, and "Don\'t Look" encounters. Enable Reduced Motion in the console (or OS settings) to remove flashes and camera shake.' },
+  { Icon: Eye, name: 'Expressions & Flinch (Off by Default)', text: 'Optional facial expression tracking (FEAR/SURPRISE flinch counter) stays disabled by default until verified on live camera.' },
 ] as const;
 
 export function ConsentScreen({

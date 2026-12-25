@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ProcessingStatus, SmartSpectraErrorCode, type SmartSpectraOptions } from '@smartspectra/node-sdk';
 import { computeEarFromLandmarks, adaptDecodedMetrics, createAdapterState } from './metricsAdapter';
 import { SensorBridge, redactSecrets, type SdkLike } from './sensorBridge';
@@ -74,6 +74,12 @@ function makeFakeLandmarks(eyeOpenRatio: number) {
 }
 
 describe('metricsAdapter', () => {
+  it('uses fresh native blink data when landmarks stall instead of replaying an old open eye', () => {
+    const state = createAdapterState();
+    adaptDecodedMetrics(state, { face: { landmarks: [{ value: makeFakeLandmarks(0.3) }] } }, 0);
+    const next = adaptDecodedMetrics(state, { face: { blinking: [{ detected: true }] } }, 250);
+    expect(next).toMatchObject({ earScore: null, eyeMs: 250, isBlinking: true });
+  });
   it('dates new chest trace samples without refreshing cached traces on validation-only frames', () => {
     const state = createAdapterState();
     expect(adaptDecodedMetrics(state, { breathing: { upperTrace: [{ value: 0.5 }] } }, 100).breathTraceMs).toBe(100);
@@ -121,6 +127,25 @@ describe('metricsAdapter', () => {
     expect(frame.earScore).toBeCloseTo(0.3, 3);
   });
 
+  it('preserves the original gesture times when only other metrics refresh', () => {
+    const state = createAdapterState();
+    adaptDecodedMetrics(state, { face: { talking: [{ detected: true }], blinking: [{ detected: true }] } }, 100);
+    expect(adaptDecodedMetrics(state, {}, 400)).toMatchObject({ talkingMs: 100, eyeMs: 100 });
+  });
+
+  it('expires eyes after 500ms, breath after 6s, and pulse after 10s without updates (B5)', () => {
+    const state = createAdapterState();
+    adaptDecodedMetrics(state, {
+      cardio: { pulseRate: [{ value: 72, confidence: 85, stable: true }] },
+      breathing: { rate: [{ value: 14, confidence: 80, stable: true }] },
+      face: { landmarks: [{ value: makeFakeLandmarks(0.3) }], blinking: [{ detected: true }], talking: [{ detected: true }] },
+    }, 1_000);
+    expect(adaptDecodedMetrics(state, {}, 1_500)).toMatchObject({ earScore: expect.any(Number), isBlinking: true, isTalking: true, breathBpm: 14, pulseBpm: 72, faceDetected: true });
+    expect(adaptDecodedMetrics(state, {}, 1_501)).toMatchObject({ earScore: null, isBlinking: false, isTalking: false, breathBpm: 14, pulseBpm: 72, faceDetected: false });
+    expect(adaptDecodedMetrics(state, {}, 7_001)).toMatchObject({ breathBpm: null, breathConf: 0, pulseBpm: 72 });
+    expect(adaptDecodedMetrics(state, {}, 11_001)).toMatchObject({ pulseBpm: null, pulseConf: 0 });
+  });
+
   it('distinguishes omitted measurements from explicitly invalid replacements', () => {
     const state = createAdapterState();
     adaptDecodedMetrics(state, { cardio: { pulseRate: [{ value: 70 }] }, breathing: { rate: [{ value: 12 }] } }, 0);
@@ -133,6 +158,45 @@ describe('metricsAdapter', () => {
 });
 
 describe('SensorBridge', () => {
+  it('does not let validation callbacks mask missing metrics or leak across sessions', async () => {
+    vi.useFakeTimers();
+    const devices: FakeSdk[] = [];
+    const frames: BiometricFrame[] = [];
+    const errors: SensorErrorEvent[] = [];
+    const bridge = new SensorBridge({
+      nowMs: () => Date.now(), apiKeyResolver: () => 'fixture',
+      sdkFactory: opts => {
+        const sdk = new FakeSdk(opts);
+        devices.push(sdk);
+        return sdk;
+      },
+      metricsDecoder: () => ({ face: { talking: [{ detected: true }] } }),
+      onFrame: frame => frames.push(frame), onError: error => errors.push(error),
+    });
+    const consent = { cameraConsentGranted: true, enableTelemetry: false, consentedAtIso: new Date().toISOString() };
+    try {
+      await bridge.startSession(consent);
+      const first = devices[0]!;
+      first.emit('metrics', Buffer.alloc(0));
+      for (let i = 0; i < 5; i++) {
+        vi.advanceTimersByTime(1000);
+        first.emit('validationStatus', 7, 0, 'Adjust framing');
+      }
+      expect(errors.map(e => e.code)).toEqual(['SENSOR_STALE']);
+      expect(frames).toHaveLength(1);
+      first.emit('metrics', Buffer.alloc(0));
+      expect(frames.at(-1)?.opticalCode).toBe(7);
+      await bridge.stopSession();
+      await bridge.startSession(consent);
+      first.emit('metrics', Buffer.alloc(0));
+      first.emit('error', SmartSpectraErrorCode.kAuthenticationFailed, 'old', false);
+      expect(frames).toHaveLength(2);
+      expect(bridge.isActive).toBe(true);
+    } finally {
+      await bridge.stopSession();
+      vi.useRealTimers();
+    }
+  });
   it('rejects startSession without camera consent', async () => {
     const bridge = new SensorBridge({
       apiKeyResolver: () => 'test-secret-key-12345',
@@ -212,5 +276,182 @@ describe('SensorBridge', () => {
     expect(redactSecrets('bad SMARTSPECTRA_API_KEY=abc123456', 'abc123456')).toBe(
       'bad SMARTSPECTRA_API_KEY=[REDACTED]',
     );
+  });
+
+  it("drops stale pre-start frames queued before sdk.start() completes so no startup timestamp gap hits sendFrame", async () => {
+    let createdSdk: FakeSdk | null = null;
+    let epochUs = 1_700_000_000_000_000;
+    const bridge = new SensorBridge({
+      captureMode: "custom_input",
+      apiKeyResolver: () => "test-secret-key-12345",
+      epochUs: () => epochUs,
+      sdkFactory: (opts) => {
+        createdSdk = new FakeSdk(opts);
+        const origStart = createdSdk.start.bind(createdSdk);
+        createdSdk.start = () => {
+          epochUs += 1_500_000; // simulate 1.5s synchronous C++ startup block
+          origStart();
+        };
+        return createdSdk;
+      },
+      onFrame: () => {},
+      onError: () => {},
+    });
+
+    const startRes = await bridge.startSession({
+      cameraConsentGranted: true,
+      enableTelemetry: false,
+      consentedAtIso: "2026-12-24T12:00:00.000Z",
+    });
+    expect(startRes.ok).toBe(true);
+
+    // Pre-start queued frames from 1.4s earlier should be silently dropped (ok: true) rather than pushed to SDK
+    const stale1 = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, epochUs - 1_400_000);
+    const stale2 = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, epochUs - 1_366_667);
+    expect(stale1.ok).toBe(true);
+    expect(stale2.ok).toBe(true);
+    expect(createdSdk?.sentFrames).toHaveLength(0);
+
+    // Fresh post-start frames pass straight through
+    const fresh1 = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, epochUs + 33_333);
+    const fresh2 = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, epochUs + 66_666);
+    expect(fresh1.ok).toBe(true);
+    expect(fresh2.ok).toBe(true);
+    expect(createdSdk?.sentFrames).toHaveLength(2);
+
+    await bridge.stopSession();
+  });
+
+  it("drops transient/retryable sendFrame errors without killing the session, and only fails on fatal or sustained errors", async () => {
+    let createdSdk: FakeSdk | null = null;
+    let mode: "transient" | "ok" | "fatal" = "transient";
+    const bridge = new SensorBridge({
+      captureMode: "custom_input",
+      apiKeyResolver: () => "test-secret-key-12345",
+      sdkFactory: (opts) => {
+        createdSdk = new FakeSdk(opts);
+        createdSdk.sendFrame = (_buf, w, h, _stride, _fmt, tsUs) => {
+          if (mode === "transient") {
+            throw Object.assign(new Error("timestamp gap"), {
+              code: SmartSpectraErrorCode.kTimestampGap,
+              retryable: true,
+            });
+          }
+          if (mode === "fatal") {
+            throw Object.assign(new Error("session destroyed"), {
+              code: SmartSpectraErrorCode.kProcessingFailed,
+              retryable: false,
+            });
+          }
+          createdSdk!.sentFrames.push({ w, h, tsUs });
+          return true;
+        };
+        return createdSdk;
+      },
+      onFrame: () => {},
+      onError: () => {},
+    });
+
+    await bridge.startSession({
+      cameraConsentGranted: true,
+      enableTelemetry: false,
+      consentedAtIso: "2026-12-24T12:00:00.000Z",
+    });
+
+    // A transient gap or non-monotonic error should NOT reject the session
+    const drop1 = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, Date.now() * 1000);
+    expect(drop1.ok).toBe(true);
+
+    // Recovery works cleanly
+    mode = "ok";
+    const ok1 = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, Date.now() * 1000 + 33_333);
+    expect(ok1.ok).toBe(true);
+    expect(createdSdk?.sentFrames).toHaveLength(1);
+
+    // Non-retryable native failure still fails cleanly
+    mode = "fatal";
+    const fail = bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, Date.now() * 1000 + 66_666);
+    expect(fail.ok).toBe(false);
+    if (!fail.ok) expect(fail.code).toBe("SDK_RUNTIME_ERROR");
+
+    await bridge.stopSession();
+  });
+
+  it("normalizes kSustainedLowFrameRate errors to mention below 25 FPS and reports isActive only while running", async () => {
+    let createdSdk: FakeSdk | null = null;
+    const errors: SensorErrorEvent[] = [];
+    let isActiveDuringStart = false;
+    const bridge = new SensorBridge({
+      captureMode: "custom_input",
+      apiKeyResolver: () => "test-secret-key-12345",
+      sdkFactory: (opts) => {
+        createdSdk = new FakeSdk(opts);
+        const origStart = createdSdk.start.bind(createdSdk);
+        createdSdk.start = () => {
+          isActiveDuringStart = bridge.isActive;
+          origStart();
+        };
+        return createdSdk;
+      },
+      onFrame: () => {},
+      onError: (e) => errors.push(e),
+    });
+
+    expect(bridge.isActive).toBe(false);
+    await bridge.startSession({
+      cameraConsentGranted: true,
+      enableTelemetry: false,
+      consentedAtIso: "2026-12-24T12:00:00.000Z",
+    });
+    expect(isActiveDuringStart).toBe(false);
+    expect(bridge.isActive).toBe(true);
+
+    createdSdk?.emit("error", SmartSpectraErrorCode.kSustainedLowFrameRate, "Sustained low FPS", false);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.code).toBe("SDK_RUNTIME_ERROR");
+    expect(errors[0]?.recoverable).toBe(false);
+    expect(errors[0]?.message).toMatch(/below 25 FPS/i);
+
+    await bridge.stopSession();
+    expect(bridge.isActive).toBe(false);
+  });
+
+  it("rebases single-frame stalls over 1.5s without altering normal 20-30 FPS spacing", async () => {
+    let createdSdk: FakeSdk | null = null;
+    const base = 1_700_000_000_000_000;
+    let epochUs = base;
+    const bridge = new SensorBridge({
+      captureMode: "custom_input",
+      apiKeyResolver: () => "test-secret-key-12345",
+      epochUs: () => epochUs,
+      sdkFactory: (opts) => {
+        createdSdk = new FakeSdk(opts);
+        return createdSdk;
+      },
+      onFrame: () => {},
+      onError: () => {},
+    });
+
+    await bridge.startSession({
+      cameraConsentGranted: true,
+      enableTelemetry: false,
+      consentedAtIso: "2026-12-24T12:00:00.000Z",
+    });
+
+    // Normal 20 FPS (50ms) spacing passes through unchanged
+    bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, base);
+    epochUs = base + 50_000;
+    bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, base + 50_000);
+    expect(createdSdk?.sentFrames[1]!.tsUs - createdSdk?.sentFrames[0]!.tsUs).toBe(50_000);
+
+    // A 3.2s freeze gap gets rebased to 33.3ms so SmartSpectra AddFrameInternal never deadlocks
+    epochUs = base + 3_250_000;
+    bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, base + 3_250_000);
+    epochUs = base + 3_283_333;
+    bridge.pushFrame(new ArrayBuffer(4 * 4 * 4), 4, 4, base + 3_283_333);
+    expect(createdSdk?.sentFrames[2]!.tsUs - createdSdk?.sentFrames[1]!.tsUs).toBe(33_333);
+    expect(createdSdk?.sentFrames[3]!.tsUs - createdSdk?.sentFrames[2]!.tsUs).toBe(33_333);
+
+    await bridge.stopSession();
   });
 });

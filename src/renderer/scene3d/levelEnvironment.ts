@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { LevelId } from '../../engine/campaign';
-import { canyonLength, roadFeatureY } from '../../engine/canyonNetwork';
+import { roadFeatureY } from '../../engine/canyonNetwork';
 import { centerY } from '../../engine/predatorAi';
 import { campaignObstacles, type RockPillar } from '../../engine/stealthEngine';
 import { createLavaMaterial, createVolumetricBeamMaterial } from './abyssalShaders';
@@ -50,13 +50,6 @@ function group(parent: THREE.Object3D, name: string, at: XYZ = [0, 0, 0]) {
   return root;
 }
 
-function light(parent: THREE.Object3D, color: number, intensity: number, range: number, at: XYZ) {
-  const source = new THREE.PointLight(color, intensity, range, 2);
-  source.position.set(...at);
-  parent.add(source);
-  return source;
-}
-
 function makeArch(root: THREE.Group, obstacle: RockPillar, stone: THREE.MeshStandardMaterial) {
   root.name = 'Coral Arch';
   const { radius, halfHeight = 4, z = 0 } = obstacle;
@@ -102,7 +95,6 @@ function makeWreckObstacle(root: THREE.Group, obstacle: RockPillar, steel: THREE
     bed.rotation.y = (i % 2 ? 1 : -1) * 0.34;
     bed.scale.set(r * 1.7, gantry ? 3.2 : 7, gantry ? 3 : 8);
   }
-  light(root, 0xff9149, 460, 62, [-r * 0.65, -7.5, 0]);
 }
 
 function makeCalderaObstacle(root: THREE.Group, obstacle: RockPillar, stone: THREE.MeshStandardMaterial) {
@@ -117,7 +109,6 @@ function makeCalderaObstacle(root: THREE.Group, obstacle: RockPillar, stone: THR
   if (vent) {
     const lip = mesh(root, new THREE.TorusGeometry(r * 0.46, 1.8, 5, 13), magma, [0, 9.1, 0]);
     lip.rotation.x = -Math.PI / 2;
-    light(root, 0xff4713, 930, 93, [0, 12, 0]);
   }
   for (let i = 0; i < 5; i++) {
     const a = i / 5 * TAU;
@@ -154,7 +145,6 @@ function wrecks(root: THREE.Group, steel: THREE.MeshStandardMaterial) {
   const bolt = new THREE.SphereGeometry(1.15, 6, 4);
   const rivet = new THREE.MeshStandardMaterial({ color: 0x432824, metalness: 0.6, roughness: 0.64 });
   const amber = new THREE.MeshBasicMaterial({ color: 0xffab42, toneMapped: false, transparent: true });
-  const lamps: THREE.PointLight[] = [];
   for (const [x, side] of [[225, -1], [620, 1], [1515, -1], [1670, 1], [2300, -1], [3800, -1]] as const) {
     const bow = group(root, 'Fractured Ship Bow', [x, -9, roadFeatureY(x, side * 62, 32, 2)]);
     bow.rotation.y = side * -0.22;
@@ -171,10 +161,9 @@ function wrecks(root: THREE.Group, steel: THREE.MeshStandardMaterial) {
       rib.rotation.set(0, Math.PI / 2, 0.1 * j);
       rib.scale.set(20 + j, 24, 13);
     }
-    mesh(bow, bolt, amber, [-21, 23, -8]).scale.set(2.1, 2.9, 2.1);
-    lamps.push(light(bow, 0xff9236, 820, 95, [-22, 24, -8]));
+    mesh(bow, bolt, amber, [-21, 23, -8]).scale.set(2.8, 3.8, 2.8);
   }
-  return { amber, lamps };
+  return { amber };
 }
 
 function lavaFlows(root: THREE.Group) {
@@ -253,15 +242,10 @@ export function buildLevelEnvironment(scene: THREE.Scene, id: LevelId, textureSe
   const surface = id === 1 ? warmSun(root) : null;
   const wreck = id === 2 ? wrecks(root, rock) : null;
   const lava = id === 3 ? lavaFlows(root) : null;
-  if (id === 3) {
-    const x = canyonLength(id) - 64;
-    light(root, 0xff552b, 1350, 144, [x, 3, centerY(x)]);
-  }
   function update(t: number, reducedMotion: boolean) {
     if (surface) surface.uniforms.uTime.value = t;
     if (wreck) {
       wreck.amber.opacity = reducedMotion ? 0.88 : 0.71 + 0.29 * Math.cos(t * 3.1) ** 8;
-      wreck.lamps.forEach((lamp, i) => { lamp.intensity = reducedMotion ? 730 : 420 + 720 * Math.cos(t * 2.1 + i * 0.61) ** 8; });
     }
     if (lava) {
       lava.material.uniforms.uTime!.value = t;

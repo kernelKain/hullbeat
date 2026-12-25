@@ -77,6 +77,7 @@ export function analyzeFrameLighting(rgba: Uint8ClampedArray, width: number, hei
 export async function tuneCameraTrack(
   track: MediaStreamTrack,
   preset: CameraPreset = 'auto',
+  adjustExposure = true,
 ): Promise<void> {
   if (preset === 'raw') return;
   try {
@@ -85,10 +86,10 @@ export async function tuneCameraTrack(
     const settings = (track.getSettings?.() ?? {}) as ExtendedSettings;
     const advanced: Record<string, unknown> = {};
 
-    if (caps.exposureMode?.includes('continuous') && settings.exposureMode !== 'continuous') {
+    if (adjustExposure && caps.exposureMode?.includes('continuous') && settings.exposureMode !== 'continuous') {
       advanced.exposureMode = 'continuous';
     }
-    if (caps.whiteBalanceMode?.includes('continuous') && settings.whiteBalanceMode !== 'continuous') {
+    if (adjustExposure && caps.whiteBalanceMode?.includes('continuous') && settings.whiteBalanceMode !== 'continuous') {
       advanced.whiteBalanceMode = 'continuous';
     }
     if (caps.focusMode?.includes('continuous') && settings.focusMode !== 'continuous') {
@@ -96,7 +97,8 @@ export async function tuneCameraTrack(
     }
 
     if (Object.keys(advanced).length === 0) return;
-    await track.applyConstraints({ advanced: [advanced as MediaTrackConstraintSet] });
+    const capture = track.getConstraints?.() ?? {};
+    await track.applyConstraints({ ...capture, advanced: [advanced as MediaTrackConstraintSet] });
   } catch {
     // Some V4L2/UVC drivers advertise controls but reject runtime writes. Keep software lift.
   }

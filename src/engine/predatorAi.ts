@@ -12,6 +12,7 @@ export interface PredatorSearchlight {
 }
 
 export interface Predator extends Point {
+  z: number;
   state: PredatorState;
   target: Point | null;
   loudMs: number;
@@ -35,9 +36,15 @@ interface PredatorInput {
   playerMoving?: boolean;
   homeX?: number;
   speedMultiplier?: number;
+  hearingBonusM?: number;
+  pulseAlertBpm?: number;
 }
 
 export const PULSE_AGGRO_THRESHOLD = 12;
+export const HEARING_THRESHOLD_M = 60;
+const PREDATOR_VERTICAL_SPEED = 9;
+const PREDATOR_MIN_Z = -16;
+const PREDATOR_MAX_Z = 22;
 const HUNT_AFTER_MS = 1500;
 const RETREAT_AFTER_MS = 3000;
 const AMBUSH_LUNGE_RANGE = 95;
@@ -64,7 +71,7 @@ export function centerY(x: number): number {
 }
 
 export function spawnPredator(sector: Sector, homeX = (sector - 0.5) * 1000): Predator {
-  return { x: homeX, y: 60, state: 'PATROL', target: null, loudMs: 0, quietMs: 0 };
+  return { x: homeX, y: 60, z: 0, state: 'PATROL', target: null, loudMs: 0, quietMs: 0 };
 }
 
 function steer(from: Point, to: Point, maxDistance: number): Point {
@@ -85,9 +92,10 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
 
   const home = spawnPredator(sector, input.homeX);
   const speedMultiplier = input.speedMultiplier ?? 1;
+  const currentZ = Number.isFinite(p.z) ? p.z : 0;
   if (stunMs > 0) {
     const { x, y } = steer(p, home, 64 * speedMultiplier * dtMs / 1000);
-    return { x, y, state: 'RETREAT', target: null, loudMs: 0, quietMs: 0 };
+    return { x, y, z: currentZ, state: 'RETREAT', target: null, loudMs: 0, quietMs: 0 };
   }
 
   const distance = Math.hypot(p.x - player.x, p.y - player.y);
@@ -96,9 +104,12 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
   const flareDistracted = flare !== null && flareDist <= 280 + 40 * sector;
   const flareBlinded = flare !== null && flareDist <= FLARE_BLIND_RANGE;
   const deltaBpm = input.deltaBpm ?? 0;
-  const aggro = Number.isFinite(deltaBpm) ? Math.min(24, Math.max(0, deltaBpm - 4)) / 8 : 0;
+  const alertBpm = input.pulseAlertBpm ?? PULSE_AGGRO_THRESHOLD;
+  const aggroFloor = Math.max(0, alertBpm - 8);
+  const aggro = Number.isFinite(deltaBpm) ? Math.min(24, Math.max(0, deltaBpm - aggroFloor)) / 8 : 0;
+  const hearingBonusM = input.hearingBonusM ?? 0;
   const searchlight = input.searchlightEnabled && !flareBlinded ? searchlightAt(p, input) : undefined;
-  const loud = !deadSilent && ((ringR >= 65 && distance <= ringR + 10 * sector + 24 * aggro)
+  const loud = !deadSilent && ((ringR >= HEARING_THRESHOLD_M && distance <= ringR + 10 * sector + 24 * aggro + hearingBonusM)
     || searchlight?.contact === 'DETECTED');
   const patrolX = home.x + 85 * Math.sin(elapsedMs / 3500);
   const patrol = { x: patrolX, y: home.y + centerY(patrolX) };
@@ -152,6 +163,11 @@ export function stepPredator(p: Predator, input: PredatorInput): Predator {
 
   const destination = state === 'PATROL' ? patrol : state === 'RETREAT' ? home : target ?? p;
   const { x, y } = steer(p, destination, speed * speedMultiplier * dtMs / 1000);
+  const targetZ = state === 'HUNT' ? (player.z ?? 0) : 0;
+  const maxDz = (state === 'HUNT' ? PREDATOR_VERTICAL_SPEED * speedMultiplier : 4) * dtMs / 1000;
+  const dz = targetZ - currentZ;
+  const rawZ = Math.abs(dz) <= maxDz ? targetZ : currentZ + Math.sign(dz) * maxDz;
+  const z = Math.max(PREDATOR_MIN_Z, Math.min(PREDATOR_MAX_Z, rawZ));
   if (state === 'RETREAT' && x === home.x && y === home.y) return home;
-  return { x, y, state, target, loudMs, quietMs, ...(searchlight && { searchlight }) };
+  return { x, y, z, state, target, loudMs, quietMs, ...(searchlight && { searchlight }) };
 }

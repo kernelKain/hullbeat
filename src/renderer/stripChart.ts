@@ -1,3 +1,4 @@
+import { CAMPAIGN_LEVELS } from '../engine/campaign';
 import { canyonLength, canyonOuterHalfWidthAt, sectorStart } from '../engine/canyonNetwork';
 import { centerY } from '../engine/predatorAi';
 import type { DiveEventType, DiveOutcome, DiveSessionLog } from '../shared/contracts';
@@ -109,7 +110,8 @@ function header(ctx: Ctx, log: DiveSessionLog, synthetic: boolean) {
   const stamp = new Date(log.startedAtIso);
   text(ctx, `${Number.isFinite(stamp.valueOf()) ? stamp.toISOString().slice(0, 19).replace('T', ' ') + ' UTC' : 'UTC UNAVAILABLE'}    ·    ${formatDiveDuration(log.durationSec)}    ·    SECTOR 0${log.sectorReached} / 03`, 45, 91);
   const width = pill(ctx, log.outcome.replaceAll('_', ' '), 831, 73, OUTCOME_COLOR[log.outcome]);
-  if (synthetic) pill(ctx, 'FIXTURE SIMULATION', 846 + width, 73, AMBER);
+  if (synthetic || log.synthetic) pill(ctx, 'FIXTURE SIMULATION', 846 + width, 73, AMBER);
+  else if (log.assisted || log.unranked) pill(ctx, 'UNRANKED', 846 + width, 73, AMBER);
   box(ctx, 1305, 20, 250, 83, '#0c2118', CREAM);
   ctx.strokeRect(1310.5, 25.5, 239, 72);
   ctx.textAlign = 'center';
@@ -325,7 +327,8 @@ export function drawStripChart(ctx: Ctx, log: DiveSessionLog, options: ChartOpti
   if (log.composure) {
     const c = log.composure;
     ctx.textAlign = 'right';
-    text(ctx, `CALM ${c.calmSeconds}s · GATES ${c.silentGates}/3 · CACHES ${c.voiceCaches}/3 · ECHO ${c.deepEchoPings} · DEAD SILENT ${c.deadSilentUses}`,
+    const gateCount = log.levelId ? CAMPAIGN_LEVELS[log.levelId].gateXs.length : 3;
+    text(ctx, `CALM ${c.calmSeconds}s · GATES ${c.silentGates}/${gateCount} · CACHES ${c.voiceCaches}/3 · ECHO ${c.deepEchoPings} · DEAD SILENT ${c.deadSilentUses}`,
       1558, 876, ICE, 12, 700);
   }
   ctx.restore();

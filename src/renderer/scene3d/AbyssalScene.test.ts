@@ -5,7 +5,7 @@ import { createWorldFeatures } from '../../engine/stealthEngine';
 import { buildLevelEnvironment } from './levelEnvironment';
 import { disposeSceneGraph, scheduleContextRelease } from './sceneResources';
 import {
-  boostFov, cameraPose, createSeamountGeometry, headlightIntensity, isWebGLAvailable, sectorBiomePalette, sectorFogDensity,
+  AutoResolutionScaler, boostFov, cameraPose, createSeamountGeometry, headlightIntensity, isWebGLAvailable, sectorBiomePalette, sectorFogDensity,
   sonarWaveProgress, toWorldPosition,
 } from './AbyssalScene';
 
@@ -25,6 +25,9 @@ describe('AbyssalScene campaign environments', () => {
         expect(mesh?.position.toArray()).toEqual([obstacle.x, obstacle.z, obstacle.y]);
         expect(mesh?.children.length).toBeGreaterThan(1);
       }
+      let pointLights = 0;
+      scene.traverse((obj) => { if (obj instanceof THREE.PointLight) pointLights += 1; });
+      expect(pointLights).toBe(0);
       const output = [world.theme.palette.fogHex, world.theme.density, world.hemi.color.getHex(), world.key.color.getHex()];
       disposeSceneGraph(scene);
       return output;
@@ -163,5 +166,15 @@ describe('AbyssalScene helpers', () => {
     expect(boostFov(false, false)).toBe(62);
     expect(boostFov(true, false)).toBe(72);
     expect(boostFov(true, true)).toBe(62);
+  });
+
+  it('AutoResolutionScaler steps down 3D resolution when frame time stays above 22ms and recovers under 14ms', () => {
+    const scaler = new AutoResolutionScaler();
+    expect(scaler.getScale()).toBe(1);
+    for (let i = 0; i < 60; i += 1) scaler.recordFrameMs(30);
+    expect(scaler.getScale()).toBeLessThan(1);
+    const lowered = scaler.getScale();
+    for (let i = 0; i < 350; i += 1) scaler.recordFrameMs(10);
+    expect(scaler.getScale()).toBeGreaterThan(lowered);
   });
 });

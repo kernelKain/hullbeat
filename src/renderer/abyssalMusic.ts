@@ -1,4 +1,6 @@
+import type { LevelId } from '../engine/campaign';
 import type { PredatorState } from '../shared/contracts';
+import { heartbeatToTempoBpm, LEVEL_PALETTES } from './audioMix';
 import type { AudioAssetBank, MUSIC_STEMS, SampleHandle } from './audioAssets';
 import type { AudioContextLike } from './starterAudio';
 
@@ -8,6 +10,8 @@ export interface AbyssalMusicUpdate {
   predatorState: PredatorState;
   predatorDist: number;
   deltaBpm: number | null;
+  pulseBpm?: number | null;
+  levelId?: LevelId;
   active: boolean;
 }
 
@@ -40,12 +44,11 @@ const SCARE_RAMP = 0.022;
 const LFO_HZ = 0.07;
 const OSTINATO_MS = 60_000 / 110;
 const WHALE_MS = 7400;
-const EXPLORATION_GAIN = 0.032;
-const TENSION_GAIN = 0.045;
-const HUNT_GAIN = 0.024;
+const EXPLORATION_GAIN = 0.14;
+const TENSION_GAIN = 0.20;
+const HUNT_GAIN = 0.24;
 const SECTOR_TENSION_FLOOR: Record<1 | 2 | 3, number> = { 1: 0, 2: 0.18, 3: 0.35 };
-const OSTINATO_NOTES = [73.42, 77.78, 73.42, 65.41]; // D2, Eb2, D2, C2 (D-Phrygian)
-const WHALE_NOTES = [146.83, 155.56, 220, 174.61]; // D3, Eb3, A3, F3
+const DEFAULT_PALETTE = LEVEL_PALETTES[1];
 
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
@@ -81,6 +84,7 @@ export function computeAbyssalLayers(input: Omit<AbyssalMusicUpdate, 'nowMs'>): 
 export class AbyssalMusic {
   private enabled = true;
   private active = false;
+  private currentLevel: LevelId = 1;
   private busAudible = false;
   private disposed = false;
   private lastNowMs = 0;
@@ -126,29 +130,30 @@ export class AbyssalMusic {
         gain.connect(this.bus);
         return { id, gain, sample: null };
       };
-      this.studio = { exploration: stem('ambient_deep'), tension: stem('tension_pulse'), hunt: stem('hunt_climax') };
+      this.studio = { exploration: stem('explore_l1'), tension: stem('dont_look_drone'), hunt: stem('hunt_l1') };
     }
 
     this.explorationFilter = context.createBiquadFilter();
     this.explorationFilter.type = 'lowpass';
-    this.explorationFilter.frequency.setValueAtTime(145, at);
-    setQ(this.explorationFilter, 2.4, at);
+    this.explorationFilter.frequency.setValueAtTime(960, at);
+    setQ(this.explorationFilter, 1.4, at);
     this.explorationFilter.connect(this.explorationGain);
 
     this.huntFilter = context.createBiquadFilter();
     this.huntFilter.type = 'lowpass';
-    this.huntFilter.frequency.setValueAtTime(320, at);
+    this.huntFilter.frequency.setValueAtTime(1850, at);
     setQ(this.huntFilter, 1.8, at);
     this.huntFilter.connect(this.huntGain);
 
-    // Layer 1: D-Phrygian sub-bass drone (D1, A1, Eb2)
+    // Layer 1: Harmonic mid-range abyssal pad (>200 Hz so it survives laptop speakers)
+    const [p0, p1, p2] = DEFAULT_PALETTE.padHz;
     const droneSpecs: Array<{ hz: number; wave: OscillatorType; target: FilterNodeLike }> = [
-      { hz: 36.71, wave: 'sine', target: this.explorationFilter },
-      { hz: 55, wave: 'triangle', target: this.explorationFilter },
-      { hz: 77.78, wave: 'triangle', target: this.explorationFilter },
-      // Layer 3: Dissonant tritone string swell (D2 + Ab2)
-      { hz: 73.42, wave: 'sawtooth', target: this.huntFilter },
-      { hz: 103.83, wave: 'sawtooth', target: this.huntFilter },
+      { hz: p0, wave: 'triangle', target: this.explorationFilter },
+      { hz: p1, wave: 'sine', target: this.explorationFilter },
+      { hz: p2, wave: 'triangle', target: this.explorationFilter },
+      // Layer 3: Dissonant tritone harmonic swell (>250 Hz)
+      { hz: p0, wave: 'sawtooth', target: this.huntFilter },
+      { hz: Number((p0 * Math.SQRT2).toFixed(2)), wave: 'sawtooth', target: this.huntFilter },
     ];
     this.drones = droneSpecs.map(({ hz, wave, target }) => {
       const osc = context.createOscillator();
@@ -196,8 +201,35 @@ export class AbyssalMusic {
       return;
     }
 
-    // 0.07 Hz breathing low-pass sweep on the D-Phrygian drone
-    const breathHz = 145 + 55 * Math.sin(2 * Math.PI * LFO_HZ * (input.nowMs / 1000));
+    const palette = LEVEL_PALETTES[input.levelId ?? 1];
+    if (input.levelId && input.levelId !== this.currentLevel) {
+      this.currentLevel = input.levelId;
+      if (this.studio) {
+        const nextExp = (`explore_l${input.levelId}`) as keyof typeof MUSIC_STEMS;
+        const nextHunt = (`hunt_l${input.levelId}`) as keyof typeof MUSIC_STEMS;
+        if (this.studio.exploration.id !== nextExp) {
+          this.studio.exploration.sample?.stop();
+          this.studio.exploration.sample = null;
+          this.studio.exploration.id = nextExp;
+        }
+        if (this.studio.hunt.id !== nextHunt) {
+          this.studio.hunt.sample?.stop();
+          this.studio.hunt.sample = null;
+          this.studio.hunt.id = nextHunt;
+        }
+      }
+      const [h0, h1, h2] = palette.padHz;
+      this.drones[0]?.frequency.setTargetAtTime(h0, at, 0.25);
+      this.drones[1]?.frequency.setTargetAtTime(h1, at, 0.25);
+      this.drones[2]?.frequency.setTargetAtTime(h2, at, 0.25);
+      this.drones[3]?.frequency.setTargetAtTime(h0, at, 0.25);
+      this.drones[4]?.frequency.setTargetAtTime(Number((h0 * Math.SQRT2).toFixed(2)), at, 0.25);
+    }
+    const tempoBpm = heartbeatToTempoBpm(input.pulseBpm, palette.baseBpm);
+    const beatMs = 60_000 / tempoBpm;
+
+    // 0.07 Hz breathing low-pass sweep above 600 Hz for audible harmonics on laptop speakers
+    const breathHz = 960 + 320 * Math.sin(2 * Math.PI * LFO_HZ * (input.nowMs / 1000));
     this.explorationFilter.frequency.setTargetAtTime(breathHz, at, 0.12);
 
     const studioExploration = this.mixLayer('exploration', this.explorationGain, EXPLORATION_GAIN, at);
@@ -206,28 +238,29 @@ export class AbyssalMusic {
 
     if (this.isDucked()) return;
 
-    // Periodic echoing abyssal bell / whale harmonic overtones
+    // Periodic echoing abyssal harmonic bell overtones (>260 Hz)
     if (studioExploration || this.lastWhaleMs === -Infinity) this.lastWhaleMs = input.nowMs;
-    else if (input.nowMs - this.lastWhaleMs >= WHALE_MS) {
-      const hz = WHALE_NOTES[this.whaleStep % WHALE_NOTES.length]!;
+    else if (input.nowMs - this.lastWhaleMs >= Math.min(WHALE_MS, beatMs * 6)) {
+      const hz = palette.scaleHz[this.whaleStep % palette.scaleHz.length]!;
       this.whaleStep += 1;
-      this.spawnVoice(this.explorationGain, at, hz, hz * 0.96, 1.35, 0.022, 0.22, 'sine', { hz: 420, q: 1.5 });
-      this.spawnVoice(this.explorationGain, at + 0.42, hz * 1.5, hz * 1.44, 1.1, 0.009, 0.18, 'sine', { hz: 360, q: 1.2 });
+      this.spawnVoice(this.explorationGain, at, hz, hz * 0.99, 1.35, 0.34, 0.18, 'triangle', { hz: 1600, q: 1.3 });
+      this.spawnVoice(this.explorationGain, at + 0.38, hz * 1.5, hz * 1.48, 1.1, 0.18, 0.14, 'sine', { hz: 1900, q: 1.1 });
       this.lastWhaleMs = input.nowMs;
     }
 
-    // Layer 2: 110 BPM muted sonar-pulse D-Phrygian ostinato
-    if (!studioTension && this.levels.tension > 0.05 && input.nowMs - this.lastOstinatoMs >= OSTINATO_MS) {
-      const note = OSTINATO_NOTES[this.ostinatoStep % OSTINATO_NOTES.length]!;
+    // Layer 2: Heartbeat-tempo sonar-pulse ostinato in the level scale
+    if (!studioTension && this.levels.tension > 0.05 && input.nowMs - this.lastOstinatoMs >= beatMs) {
+      const note = palette.scaleHz[this.ostinatoStep % palette.scaleHz.length]!;
       this.ostinatoStep += 1;
-      this.spawnVoice(this.tensionGain, at, note, note * 0.98, 0.26, 0.45, 0.014, 'triangle', { hz: 240, q: 1.8 });
+      this.spawnVoice(this.tensionGain, at, note, note * 0.985, 0.24, 0.55, 0.012, 'sawtooth', { hz: 1400, q: 1.6 });
       this.lastOstinatoMs = input.nowMs;
     }
 
-    // Layer 3: Driving low-tom heartbeat percussion on hunt/panic
-    if (!studioHunt && this.levels.hunt > 0.15 && input.nowMs - this.lastTomMs >= OSTINATO_MS) {
-      this.spawnVoice(this.huntGain, at, 88, 42, 0.18, 0.65, 0.006, 'sine', { hz: 190, q: 1.4 });
-      this.spawnVoice(this.huntGain, at + 0.17, 74, 38, 0.14, 0.42, 0.006, 'sine', { hz: 170, q: 1.2 });
+    // Layer 3: Driving mid-range hunt stabs & heartbeat percussion synced to player BPM (60-140)
+    if (!studioHunt && this.levels.hunt > 0.15 && input.nowMs - this.lastTomMs >= beatMs * 0.5) {
+      const root = palette.scaleHz[0]!;
+      this.spawnVoice(this.huntGain, at, root, root * 0.72, 0.18, 0.72, 0.005, 'sawtooth', { hz: 1850, q: 1.4 });
+      this.spawnVoice(this.huntGain, at + 0.14, root * 1.414, root * 1.15, 0.14, 0.48, 0.005, 'triangle', { hz: 2200, q: 1.2 });
       this.lastTomMs = input.nowMs;
     }
   }

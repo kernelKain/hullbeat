@@ -17,6 +17,18 @@ function frame(monoMs: number, overrides: Partial<BiometricFrame> = {}): Biometr
 }
 
 describe('post-dive optical coaching', () => {
+  it('retains the measured eye range for immediate replay without storing camera samples', () => {
+    const earThresholds = { close: 0.234, open: 0.255 };
+    expect(createFastRediveBaseline(68, frame(100), earThresholds)).toEqual({
+      restingBpm: 68, breathBpm: 14, earThresholds,
+    });
+  });
+  it('requires fresh face evidence for fast launch and uses gameplay confidence for coaching', () => {
+    expect(getFastRediveDecision(2500, frame(100, { faceDetected: false }))).toBe('RECALIBRATE');
+    const monitor = new DiveOpticalMonitor();
+    for (const t of [0, 500, 1000]) monitor.observe(frame(t, { pulseConf: 35 }), false);
+    expect(summarizeDiveOpticalFeedback(monitor.counts).needsRecalibration).toBe(true);
+  });
   it('does not coach a brief chest hint on an otherwise successful dive', () => {
     const monitor = new DiveOpticalMonitor();
     monitor.observe(frame(0, { opticalCode: 7 }), false);

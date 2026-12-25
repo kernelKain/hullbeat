@@ -1,21 +1,10 @@
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { resolveElectronSandboxArgs } from './electronSandbox.mjs';
 
 const DEV_URL = 'http://127.0.0.1:5173';
 
-function electronExtraArgs() {
-  if (process.platform !== 'linux') return [];
-  const sandboxBin = path.join(process.cwd(), 'node_modules', 'electron', 'dist', 'chrome-sandbox');
-  try {
-    const stat = fs.statSync(sandboxBin);
-    const isRootSuid = stat.uid === 0 && (stat.mode & 0o4000) !== 0;
-    return isRootSuid ? [] : ['--no-sandbox'];
-  } catch {
-    return ['--no-sandbox'];
-  }
-}
 
 function runStep(cmd, args) {
   return new Promise((resolve, reject) => {
@@ -72,7 +61,7 @@ async function main() {
   delete electronEnv.ELECTRON_RUN_AS_NODE;
 
   const electronBin = path.join(process.cwd(), 'node_modules', '.bin', 'electron');
-  const electron = spawn(electronBin, [...electronExtraArgs(), '.'], {
+  const electron = spawn(electronBin, [...resolveElectronSandboxArgs(), '.'], {
     stdio: 'inherit',
     env: electronEnv,
   });

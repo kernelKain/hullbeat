@@ -16,6 +16,45 @@ function frame(t: number, overrides: Partial<BiometricFrame> = {}): BiometricFra
 }
 
 describe('EqualizationTracker', () => {
+  it('learns a shallow closure and carries it into Deep Echo and the eye gate despite one noisy frame', () => {
+    const tracker = new EqualizationTracker();
+    for (let t = 0; t < 2400; t += 40) {
+      tracker.update(frame(t, { earScore: t >= 1400 && t < 2120 ? 0.217 : 0.28 }), false);
+    }
+    const handoff = tracker.handOff();
+    const run = new LiveDive(1, handoff.sensor, handoff.sample, 1, 'tryhard', handoff.earThresholds);
+    const dive = run.tick(0, idle).dive;
+    const gate = dive.listeningGates[1]!;
+    dive.player = { x: gate.x - 25, y: gate.apertureY, z: 0 };
+    for (let t = 2400; t < 3200; t += 40) {
+      run.pushFrame(frame(t, { earScore: t === 2680 ? 0.285 : 0.219 }));
+      run.tick(40, idle);
+    }
+    const result = run.tick(0, idle);
+    expect(result.dive.deepEchoPings).toBe(1);
+    expect(result.dive.listeningGates[1]!.bioLock.index).toBe(1);
+    expect(result.eyeState).toBe('CLOSED');
+    expect(tracker.update(frame(3300, { earScore: 0.28 }), false).eyeCalibration).toBe('READY');
+  });
+
+  it('does not learn from natural blinks, repeated cached samples or face loss', () => {
+    const tracker = new EqualizationTracker();
+    for (let t = 0; t < 3000; t += 40) {
+      const snap = tracker.update(frame(t, {
+        earScore: t < 1200 || (t >= 1360 && t < 1600) ? 0.28 : 0.20,
+        eyeMs: EPOCH + Math.min(t, 1760), faceDetected: t < 2600,
+      }), false);
+      expect(snap.eyeCalibration).not.toBe('READY');
+    }
+    expect(tracker.update(frame(3100, { faceDetected: false }), false).eyeCalibration).toBe('MISSING');
+  });
+  it('waits for the face to return instead of launching a gesture game on status packets alone', () => {
+    const tracker = new EqualizationTracker();
+    tracker.update(frame(0, { faceDetected: false, pulseBpm: null }), false);
+    expect(tracker.update(frame(36000, { faceDetected: false, pulseBpm: null }), false))
+      .toMatchObject({ canLaunchEarly: false, readyToDive: false, framingOk: false });
+    expect(tracker.update(frame(36100, { faceDetected: true, pulseBpm: null }), false).readyToDive).toBe(true);
+  });
   it('shows the first accepted frame at zero and tracks the four optical checks independently', () => {
     const tracker = new EqualizationTracker();
     expect(tracker.update(frame(800, { opticalCode: 5, opticalHint: 'Too dark', isTalking: true }), false)).toMatchObject({
@@ -80,7 +119,7 @@ describe('EqualizationTracker', () => {
       readyToDive: false, canLaunchEarly: false, phase: 'PULSE_LOCK', progress: 1,
     });
     expect(tracker.update(frame(35_000, { pulseBpm: null }), false)).toMatchObject({
-      phase: 'READY', readyToDive: true, canLaunchEarly: true, restingBpm: null, entryMode: 'PULSE_ACOUSTIC_DEGRADED',
+      phase: 'READY', readyToDive: true, canLaunchEarly: true, restingBpm: null, noPulseLockNotice: 'No pulse lock: calm bonus off', entryMode: 'PULSE_ACOUSTIC_DEGRADED',
     });
   });
 });

@@ -3,11 +3,15 @@ import { AudioAssetBank, diveCallouts, MUSIC_STEMS, SFX_MANIFEST, VOICE_LINES } 
 import { createDive } from '../engine/stealthEngine';
 
 describe('AudioAssetBank', () => {
-  it('defines 18 voice scripts, 10 effects, and three music stems', () => {
-    expect(Object.keys(VOICE_LINES)).toHaveLength(18);
+  it('asks for steady breathing, not a breath hold, at the iris', () => {
+    expect(Object.values(VOICE_LINES).join(' ')).not.toMatch(/breath hold/i);
+  });
+  it('defines 25 voice scripts, 15 effects, and 9 studio 60s music stems', () => {
+    expect(Object.keys(VOICE_LINES)).toHaveLength(25);
     expect(Object.values(VOICE_LINES).every((text) => text.length > 8)).toBe(true);
-    expect(Object.keys(SFX_MANIFEST)).toHaveLength(10);
-    expect(Object.keys(MUSIC_STEMS)).toHaveLength(3);
+    expect(Object.keys(SFX_MANIFEST)).toHaveLength(15);
+    expect(Object.keys(MUSIC_STEMS)).toHaveLength(9);
+    expect(Object.values(MUSIC_STEMS).every((m) => m.seconds === 60)).toBe(true);
   });
 
   it('guards active speech and imposes a per-line cooldown', () => {
@@ -75,14 +79,14 @@ describe('AudioAssetBank', () => {
       voiceDestination: node() as unknown as AudioNode, load });
     expect(bank.playSfx('key_switch')).toBe(false);
     await Promise.all([bank.preload(), bank.preload()]);
-    expect(load).toHaveBeenCalledTimes(31);
+    expect(load).toHaveBeenCalledTimes(49);
     expect(bank.playSfx('key_switch')).toBe(true);
     expect(bank.playSfx('key_steer')).toBe(false);
     bank.playVoice('sector_1', 0);
     expect(bank.tickVoice(0, () => 500)?.durationMs).toBe(1235);
     expect(filters.map((f) => [f.type, f.frequency.value])).toEqual([['highpass', 340], ['lowpass', 3200]]);
     expect(sources[1]?.start).toHaveBeenCalledWith(5.035);
-    expect(bank.playStem('hunt_climax', node() as unknown as AudioNode, 0.3)).not.toBeNull();
+    expect(bank.playStem('hunt_l1', node() as unknown as AudioNode, 0.3)).not.toBeNull();
     expect(sources[2]?.loop).toBe(true);
     expect(sources[2]?.start).toHaveBeenCalledWith(5, 0.3);
     bank.setSfxEnabled(false);
@@ -92,6 +96,32 @@ describe('AudioAssetBank', () => {
     expect(sources[2]?.stop).not.toHaveBeenCalled();
     bank.dispose();
     expect(sources[2]?.stop).toHaveBeenCalled();
+  });
+
+  it('treats every file as optional: missing or corrupt/un-decodable files fall back cleanly to procedural audio', async () => {
+    const node = () => ({ connect: vi.fn(), disconnect: vi.fn() });
+    const ctx = {
+      state: 'running', currentTime: 0,
+      decodeAudioData: vi.fn(async (buf: ArrayBuffer) => {
+        if (buf.byteLength < 4) throw Error('Corrupt MP3');
+        return { duration: 60 } as AudioBuffer;
+      }),
+      createGain: () => ({ ...node(), gain: { value: 0 } }),
+      createBufferSource: () => ({ ...node(), loop: false, start: vi.fn(), stop: vi.fn() }),
+    } as unknown as AudioContext;
+    const load = vi.fn(async (p: string) => {
+      if (p === 'music/explore_l1.mp3') return new ArrayBuffer(2); // corrupt MP3
+      if (p === 'sfx/leviathan_roar.mp3') return null; // missing file
+      return new ArrayBuffer(16);
+    });
+    const bank = new AudioAssetBank({ context: ctx, sfxDestination: node() as unknown as AudioNode, load });
+    await bank.preload();
+    // Corrupt explore_l1 and missing leviathan_roar return null/false so Task 5 procedural sound plays instead
+    expect(bank.playStem('explore_l1', node() as unknown as AudioNode, 0)).toBeNull();
+    expect(bank.playSfx('leviathan_roar')).toBe(false);
+    // Healthy sibling file still plays
+    expect(bank.playStem('hunt_l1', node() as unknown as AudioNode, 0)).not.toBeNull();
+    bank.dispose();
   });
 });
 

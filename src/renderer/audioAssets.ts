@@ -15,6 +15,8 @@ const RADIO_GAP_MS = 200;
 const EXPIRES_MS = 4500;
 const PRIORITY: Record<VoiceId, number> = {
   dive_start: 3, sector_1: 1, sector_2: 2, sector_3: 2, gate_approach: 2, gate_unlocked: 3, gate_alarm: 5,
+  bio_lock_eyes: 3, bio_lock_voice: 3, bio_lock_steady: 3, bio_lock_pulse: 3,
+  dont_look_warn: 6, dont_look_clear: 4, sensor_degraded: 4,
   silent_ballast: 2, dead_silent: 3, deep_echo: 3, voice_cache: 3, torpedo_away: 1, flare_out: 1,
   predator_hunt: 4, hull_hit: 5, oxygen_low: 5, extracted: 6, hull_breach: 6,
 };
@@ -250,5 +252,22 @@ export function diveCallouts(previous: DiveState, next: DiveState, active: boole
   if (next.predator.state === 'HUNT' && previous.predator.state !== 'HUNT') calls.push('predator_hunt');
   if (next.hull < previous.hull) calls.push('hull_hit');
   if (next.oxygen <= 25 && previous.oxygen > 25) calls.push('oxygen_low');
+  if (next.dontLook.phase === 'WARN' && previous.dontLook.phase !== 'WARN') calls.push('dont_look_warn');
+  if (next.dontLook.phase === 'CLEAR' && previous.dontLook.phase !== 'CLEAR') calls.push('dont_look_clear');
+  if (next.status === 'SENSOR_STALE' && previous.status !== 'SENSOR_STALE') calls.push('sensor_degraded');
+  const activeStep = (dive: DiveState) => {
+    const gate = dive.listeningGates.find((g) => !g.unlocked && g.engaged);
+    if (!gate?.bioLock) return null;
+    const sig = gate.bioLock.steps[gate.bioLock.index];
+    return sig ? `${gate.id}:${sig}` : null;
+  };
+  const nextStep = activeStep(next);
+  if (nextStep && nextStep !== activeStep(previous)) {
+    const sig = nextStep.split(':')[1];
+    if (sig === 'EYES') calls.push('bio_lock_eyes');
+    else if (sig === 'VOICE') calls.push('bio_lock_voice');
+    else if (sig === 'BREATH') calls.push('bio_lock_steady');
+    else if (sig === 'PULSE') calls.push('bio_lock_pulse');
+  }
   return calls;
 }

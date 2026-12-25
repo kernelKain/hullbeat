@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { CAMPAIGN_LEVELS } from '../engine/campaign';
+import { isDifficultyId } from '../engine/difficulty';
 import { DIVE_EVENT_TYPES, MAX_EXPORT_JSON_BYTES, MAX_EXPORT_PNG_BYTES, type ExportDiveResult, type IpcResult } from '../shared/contracts';
 
 const PNG_PREFIX = 'data:image/png;base64,';
@@ -34,8 +35,11 @@ function serializeLog(value: unknown): string | null {
   try {
     const keys = ['schemaVersion', 'startedAtIso', 'durationSec', 'restingBpm', 'peakDeltaBpm',
       'silentRunningGrade', 'outcome', 'sectorReached', 'track', 'bioSeries', 'events'];
-    if (value && typeof value === 'object' && Object.hasOwn(value, 'levelId')) keys.push('levelId');
-    if (value && typeof value === 'object' && Object.hasOwn(value, 'composure')) keys.push('composure');
+    const counters = ['dontLookClears', 'dontLookStrikes', 'flinchCount'];
+    if (!value || typeof value !== 'object') return null;
+    for (const key of ['levelId', 'difficulty', 'assisted', 'synthetic', 'unranked', 'gateSignals', 'composure', ...counters]) {
+      if (Object.hasOwn(value, key)) keys.push(key);
+    }
     if (!hasKeys(value, keys)
       || value.schemaVersion !== '1.0'
       || typeof value.startedAtIso !== 'string' || !value.startedAtIso.trim()
@@ -45,7 +49,20 @@ function serializeLog(value: unknown): string | null {
       || (value.sectorReached !== 1 && value.sectorReached !== 2 && value.sectorReached !== 3)) return null;
     const level = value.levelId;
     if (Object.hasOwn(value, 'levelId') && level !== 1 && level !== 2 && level !== 3) return null;
+    if (Object.hasOwn(value, 'difficulty') && !isDifficultyId(value.difficulty)) return null;
+    if (Object.hasOwn(value, 'assisted') && typeof value.assisted !== 'boolean') return null;
+    if (Object.hasOwn(value, 'unranked') && typeof value.unranked !== 'boolean') return null;
+    if (Object.hasOwn(value, 'synthetic') && typeof value.synthetic !== 'boolean') return null;
+    for (const key of counters) {
+      const n = value[key];
+      if (Object.hasOwn(value, key) && (!finite(n) || !Number.isSafeInteger(n) || n < 0)) return null;
+    }
     const gateLimit = level === 1 || level === 2 || level === 3 ? CAMPAIGN_LEVELS[level].gateXs.length : 3;
+    if (Object.hasOwn(value, 'gateSignals')) {
+      const signals = value.gateSignals;
+      if (!hasKeys(signals, ['EYES', 'VOICE', 'BREATH', 'PULSE'])
+          || !Object.values(signals).every(n => finite(n) && Number.isInteger(n) && n >= 0 && n <= 2 * gateLimit)) return null;
+    }
     if (Object.hasOwn(value, 'composure')) {
       const c = value.composure;
       if (!hasKeys(c, ['grade', 'calmSeconds', 'silentGates', 'voiceCaches', 'deepEchoPings', 'deadSilentUses'])

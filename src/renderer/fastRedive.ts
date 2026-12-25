@@ -1,4 +1,5 @@
-import { MIN_BREATH_CONFIDENCE, RESTING_PULSE_RANGE } from '../engine/sensorNormalizer';
+import { MIN_BREATH_CONFIDENCE, MIN_RESTING_PULSE_CONF, RESTING_PULSE_RANGE } from '../engine/sensorNormalizer';
+import type { EarThresholds } from '../engine/shutterDetector';
 import { BREATH_BPM_RANGE, PULSE_BPM_RANGE, sanitizeFiniteNumber, type BiometricFrame } from '../shared/contracts';
 
 export const FAST_REDIVE_RELOCK_MS = 2500;
@@ -12,6 +13,7 @@ const LOW_FRAME_RATE = 11;
 const MIN_LIVE_PULSE_CONFIDENCE = 10;
 
 export interface FastRediveBaseline {
+  earThresholds?: EarThresholds;
   restingBpm: number;
   breathBpm: number | null;
 }
@@ -30,17 +32,18 @@ export interface OpticalCoaching {
   tips: string[];
 }
 
-export function createFastRediveBaseline(restingPulse: number | null, frame: BiometricFrame | null): FastRediveBaseline | null {
+export function createFastRediveBaseline(restingPulse: number | null, frame: BiometricFrame | null, earThresholds?: EarThresholds | null): FastRediveBaseline | null {
   const restingBpm = sanitizeFiniteNumber(restingPulse, RESTING_PULSE_RANGE.min, RESTING_PULSE_RANGE.max);
   if (restingBpm === null) return null;
   const breathBpm = frame?.breathStable && !frame.isTalking && frame.breathConf >= MIN_BREATH_CONFIDENCE
     ? sanitizeFiniteNumber(frame.breathBpm, BREATH_BPM_RANGE.min, BREATH_BPM_RANGE.max) : null;
-  return { restingBpm, breathBpm };
+  return { restingBpm, breathBpm, ...(earThresholds ? { earThresholds } : {}) };
 }
 
 export function getFastRediveDecision(elapsedMs: number, frame: BiometricFrame | null): 'WAIT' | 'LAUNCH' | 'RECALIBRATE' {
   if (elapsedMs < FAST_REDIVE_RELOCK_MS) return 'WAIT';
-  return frame && (frame.opticalCode === 0 || frame.opticalCode === CHEST_OUT_OF_FRAME) ? 'LAUNCH' : 'RECALIBRATE';
+  return frame && frame.faceDetected !== false && (frame.opticalCode === 0 || frame.opticalCode === CHEST_OUT_OF_FRAME)
+    ? 'LAUNCH' : 'RECALIBRATE';
 }
 
 export class DiveOpticalMonitor {
@@ -60,7 +63,7 @@ export class DiveOpticalMonitor {
     if (Number.isFinite(frame.pulseConf) && frame.pulseConf >= MIN_LIVE_PULSE_CONFIDENCE
         && sanitizeFiniteNumber(frame.pulseBpm, PULSE_BPM_RANGE.min, PULSE_BPM_RANGE.max) !== null) {
       this.counts.livePulseSamples += 1;
-      if (frame.pulseStable) this.counts.highConfPulseSamples += 1;
+      if (frame.pulseStable && frame.pulseConf >= MIN_RESTING_PULSE_CONF) this.counts.highConfPulseSamples += 1;
     }
   }
 }

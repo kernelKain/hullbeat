@@ -92,10 +92,10 @@ describe('computeAbyssalLayers', () => {
 describe('AbyssalMusic', () => {
   it('crossfades a loaded exploration stem while missing hunt layers remain procedural', () => {
     const stop = vi.fn();
-    const bank = { playStem: vi.fn((id) => id === 'ambient_deep' ? { durationMs: 1000, stop } : null) };
+    const bank = { playStem: vi.fn((id) => id === 'explore_l1' ? { durationMs: 1000, stop } : null) };
     const { music, update, gains } = setup('running', bank);
     update(0, { predatorState: 'HUNT' });
-    expect(bank.playStem).toHaveBeenCalledWith('ambient_deep', expect.anything(), 0);
+    expect(bank.playStem).toHaveBeenCalledWith('explore_l1', expect.anything(), 0);
     expect(gains[1]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(0);
     expect(gains[3]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
     expect(gains[4]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBeGreaterThan(0);
@@ -110,7 +110,7 @@ describe('AbyssalMusic', () => {
     expect(bus?.gain.setValueAtTime).toHaveBeenCalledWith(0, 5);
     expect(oscillators).toHaveLength(5);
     expect(oscillators.slice(0, 3).map((o) => o.frequency.setValueAtTime.mock.calls[0]?.[0]))
-      .toEqual([36.71, 55, 77.78]);
+      .toEqual([293.66, 440, 587.33]);
     expect(filters[0]?.type).toBe('lowpass');
 
     update(0, { active: false });

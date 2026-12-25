@@ -137,6 +137,17 @@
   font: 650 12px/1.4 var(--font-mono);
 }
 .debrief-mastery h2 { font-size: 12px; text-transform: uppercase; }
+.debrief-signals {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  align-items: center;
+  gap: 6px 14px;
+  border-top: 1px solid #365f4d;
+  padding-top: 8px;
+}
+.debrief-signals span { color: #91aa9e; }
+.debrief-signals [data-used="true"] { color: #81ffd1; }
 .debrief-mastery strong { margin-left: 4px; padding: 1px 6px; border: 1px solid #abf8cf; color: #abf8cf; }
 .debrief-coaching {
   width: min(100%, 1400px);

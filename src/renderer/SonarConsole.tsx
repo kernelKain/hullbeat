@@ -3,26 +3,44 @@ import {
   SlidersHorizontal, Video, Volume2, VolumeX, Waves, X,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type PointerEvent, type RefObject } from 'react';
-import { DEAD_SILENT_CHARGE_MS, DEAD_SILENT_WINDOW_MS } from '../engine/biometricGameplay';
 import { CAMPAIGN_LEVELS, type LevelId } from '../engine/campaign';
+import { DEFAULT_DIFFICULTY, type DifficultyId } from '../engine/difficulty';
 import { PULSE_AGGRO_THRESHOLD, type Point } from '../engine/predatorAi';
+import { createFlinchState, FLINCH_ENABLED, openFlinchWindow, stepFlinch, type FlinchState } from '../engine/flinch';
 import { ScareDirector, type ScareSnapshot } from '../engine/scareDirector';
 import type { NormalizedSample, SensorNormalizer } from '../engine/sensorNormalizer';
+import type { EarThresholds } from '../engine/shutterDetector';
 import { MAX_ALTITUDE, MIN_ALTITUDE } from '../engine/stealthEngine';
 import type { DiveSessionLog, SensorErrorEvent } from '../shared/contracts';
 import { diveCallouts, VOICE_LINES, type VoiceId } from './audioAssets';
 import { previewCssFilter, type CameraLightStats, type CameraPreset } from './cameraOptimizer';
-import { CameraSignalReadout } from './CameraSignalReadout';
+import { CommsDock } from './CommsDock';
 import { describeSensorError } from './consentHelpers';
 import { DiveRecorder } from './diveRecorder';
 import { FixtureDive, type Profile } from './fixtureDive';
 import { HydrophoneAudio } from './hydrophoneAudio';
+import { pickHudMessage } from './hudMessages';
 import { junctionReadout } from './junctionCompass';
 import { LiveDive, type DiveSession } from './liveDive';
-import { MissionGuideTracker } from './missionGuide';
+import { isTutorialSeen, markTutorialSeen, MissionGuideTracker } from './missionGuide';
 import { Oscilloscope } from './Oscilloscope';
-import { AbyssalScene, isWebGLAvailable, type CameraMode } from './scene3d/AbyssalScene';
-import { SignalImpactRibbon } from './SignalImpactRibbon';
+import type { AbyssalScene, CameraMode } from './scene3d/AbyssalScene';
+
+let cachedWebglSupport: boolean | null = null;
+function isWebGLSupported(): boolean {
+  if (cachedWebglSupport !== null) return cachedWebglSupport;
+  if (typeof document === 'undefined') return false;
+  try {
+    const c = document.createElement('canvas');
+    const gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (gl && 'getExtension' in gl) gl.getExtension('WEBGL_lose_context')?.loseContext();
+    cachedWebglSupport = Boolean(gl);
+    return cachedWebglSupport;
+  } catch {
+    cachedWebglSupport = false;
+    return false;
+  }
+}
 import { drawScope } from './scopes';
 import { drawSonar, sonarScale } from './sonar';
 import { TelemetryRail, type SteerKey } from './TelemetryRail';
@@ -39,12 +57,11 @@ const MOTION_KEYS: Readonly<Partial<Record<string, SteerKey>>> = {
 const PILOT_AXES: Readonly<Partial<Record<SteerKey, Point>>> = {
   W: { x: 1, y: 0 }, A: { x: 0, y: -1 }, S: { x: -1, y: 0 }, D: { x: 0, y: 1 },
 };
-const PROGRESS_STEPS = ['Steering', 'Sonar', 'Decoy', 'Extraction'];
 const ATTESTATIONS = [
   { Icon: HeartPulse, label: 'Pulse', detail: '12s rPPG' },
   { Icon: Waves, label: 'Breath', detail: '30s chest' },
-  { Icon: AudioLines, label: 'Voice', detail: 'Edge' },
-  { Icon: ScanEye, label: 'Shutter', detail: 'Edge' },
+  { Icon: AudioLines, label: 'Speech', detail: 'Visual' },
+  { Icon: ScanEye, label: 'Shutter', detail: 'Eye closure' },
 ] as const;
 const OUTCOMES = {
   HULL_BREACH: ['HULL BREACH', 'Contact registered. Plot a new route.'],
@@ -139,6 +156,7 @@ export interface SonarConsoleProps {
   mode?: 'fixture' | 'live';
   initialSector?: 1 | 2;
   levelId?: LevelId;
+  difficulty?: DifficultyId;
   liveVideoRef?: RefObject<HTMLVideoElement | null>;
   liveStream?: MediaStream | null;
   cameraPreset?: CameraPreset;
@@ -146,25 +164,29 @@ export interface SonarConsoleProps {
   onCameraPresetChange?: (preset: CameraPreset) => void;
   initialSensor?: SensorNormalizer;
   initialSample?: NormalizedSample | null;
+  earThresholds?: EarThresholds | null;
+  assistMode?: boolean;
+  onAssistModeChange?: (enabled: boolean) => void;
   onAbort?: () => void;
   onComplete?: (log: DiveSessionLog) => void;
   onTerminal?: () => void;
 }
 
-export function SonarConsole({ mode = 'fixture', initialSector = 2, levelId, ...props }: SonarConsoleProps) {
-  return <ConsoleSession key={`${mode}:${initialSector}:${levelId ?? 0}`} mode={mode} initialSector={initialSector} levelId={levelId}
+export function SonarConsole({ mode = 'fixture', initialSector = 2, levelId, difficulty = DEFAULT_DIFFICULTY, ...props }: SonarConsoleProps) {
+  return <ConsoleSession key={`${mode}:${initialSector}:${levelId ?? 0}:${difficulty}`} mode={mode} initialSector={initialSector} levelId={levelId} difficulty={difficulty}
     {...props} />;
 }
 
 function ConsoleSession({
-  mode, initialSector, levelId, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, onCameraPresetChange, initialSensor, initialSample, onAbort, onComplete, onTerminal,
+  mode, initialSector, levelId, difficulty = DEFAULT_DIFFICULTY, liveVideoRef, liveStream, cameraPreset = 'auto', lightStats = null, onCameraPresetChange, initialSensor, initialSample, earThresholds, assistMode = false, onAssistModeChange, onAbort, onComplete, onTerminal,
 }: SonarConsoleProps & { mode: 'fixture' | 'live'; initialSector: 1 | 2 }) {
   const live = mode === 'live';
   const canPreview = !live || !!liveVideoRef || !!liveStream;
   const [initial] = useState<DiveSession>(() => live
-    ? new LiveDive(initialSector, initialSensor, initialSample, levelId) : new FixtureDive(initialSector, levelId));
+    ? new LiveDive(initialSector, initialSensor, initialSample, levelId, difficulty, earThresholds, assistMode) : new FixtureDive(initialSector, levelId, difficulty));
   const [view, setView] = useState(() => initial.tick(0, { x: 0, y: 0 }));
   const [paused, setPaused] = useState(false);
+  useEffect(() => { if (initial instanceof LiveDive) initial.assistMode = assistMode; }, [initial, assistMode]);
   const [settings, setSettings] = useState(false);
   const [preview, setPreview] = useState(false);
   const [previewSize, setPreviewSize] = useState<'S' | 'M'>('S');
@@ -180,11 +202,11 @@ function ConsoleSession({
   const [systemReduced, setSystemReduced] = useState(false);
   const [sensorError, setSensorError] = useState<SensorErrorEvent | null>(null);
   const [fps, setFps] = useState(0);
-  const [webglSupported] = useState(isWebGLAvailable);
+  const [webglSupported] = useState(isWebGLSupported);
   const [use3D, setUse3D] = useState(webglSupported);
   const [webglFailed, setWebglFailed] = useState(false);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
-  const [guideVisible, setGuideVisible] = useState(true);
+  const [guideVisible, setGuideVisible] = useState(() => !isTutorialSeen());
   const [manual, setManual] = useState(false);
   const [guideTracker] = useState(() => new MissionGuideTracker(view.dive.player.x));
   const [guide, setGuide] = useState(() => guideTracker.update(view.dive, live));
@@ -193,6 +215,7 @@ function ConsoleSession({
   const recorder = useRef(initialRecorder);
   const simulation = useRef(initial);
   const scareDirector = useRef(new ScareDirector());
+  const flinchRef = useRef<FlinchState>(createFlinchState(FLINCH_ENABLED));
   const sensorFailed = useRef(false);
   const recoverableNotice = useRef(false);
   const latest = useRef(view);
@@ -211,6 +234,7 @@ function ConsoleSession({
   const mapCanvas = useRef<HTMLCanvasElement>(null);
   const webglCanvas = useRef<HTMLCanvasElement>(null);
   const scene3d = useRef<AbyssalScene | null>(null);
+  const renderFpsRef = useRef<number | null>(null);
   const cameraModeRef = useRef<CameraMode>('chase');
   const chartWrap = useRef<HTMLElement>(null);
   const manualDialog = useRef<HTMLDialogElement>(null);
@@ -233,6 +257,7 @@ function ConsoleSession({
   }, []);
 
   const clearSteering = useCallback(() => {
+    simulation.current.setEyesHeld(false);
     keys.current.clear();
     touches.current.clear();
     tap.current = null;
@@ -372,9 +397,11 @@ function ConsoleSession({
   }, [fireTorpedo]);
 
   function restart(sector: 1 | 2) {
-    const next = live ? new LiveDive(sector, undefined, null, levelId) : new FixtureDive(sector, levelId);
+    const next = live ? new LiveDive(sector, initialSensor, initialSample, levelId, difficulty, earThresholds, assistMode)
+      : new FixtureDive(sector, levelId, difficulty);
     simulation.current = next;
     scareDirector.current.reset();
+    flinchRef.current = createFlinchState(FLINCH_ENABLED);
     setScareUi({ banner: null, redAlertAlpha: 0 });
     setRadioCue(null);
     latest.current = next.tick(0, { x: 0, y: 0 });
@@ -399,7 +426,16 @@ function ConsoleSession({
     if (!onComplete) return;
     simulation.current.paused = true;
     clearSteering();
-    onComplete(recorder.current.finalize(latest.current.dive.outcome ?? 'ABORTED'));
+    const baseLog = recorder.current.finalize(latest.current.dive.outcome ?? 'ABORTED');
+    const finalDive = latest.current.dive;
+    onComplete({
+      ...baseLog,
+      synthetic: mode === 'fixture',
+      unranked: finalDive.unranked || assistMode || mode === 'fixture',
+      dontLookClears: finalDive.dontLook.clears,
+      dontLookStrikes: finalDive.dontLook.strikes,
+      flinchCount: flinchRef.current.count,
+    });
   }
 
   useEffect(() => {
@@ -420,26 +456,36 @@ function ConsoleSession({
   useEffect(() => {
     const canvas = webglCanvas.current;
     if (!use3D || !canvas) return;
-    let scene: AbyssalScene;
-    try {
-      const { width, height } = canvas.getBoundingClientRect();
-      scene = new AbyssalScene({ canvas, width, height, dpr: window.devicePixelRatio, levelId });
-      scene.setCameraMode(cameraModeRef.current);
-    } catch {
-      fallbackToSonar();
-      return;
-    }
-    scene3d.current = scene;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) scene.resize(entry.contentRect.width, entry.contentRect.height, window.devicePixelRatio);
+    let cancelled = false;
+    let scene: AbyssalScene | null = null;
+    let observer: ResizeObserver | null = null;
+    void import('./scene3d/AbyssalScene').then(({ AbyssalScene: SceneClass }) => {
+      if (cancelled) return;
+      try {
+        const { width, height } = canvas.getBoundingClientRect();
+        scene = new SceneClass({ canvas, width, height, dpr: window.devicePixelRatio, levelId });
+        scene.setCameraMode(cameraModeRef.current);
+      } catch {
+        fallbackToSonar();
+        return;
+      }
+      scene3d.current = scene;
+      observer = new ResizeObserver(([entry]) => {
+        if (entry && scene) scene.resize(entry.contentRect.width, entry.contentRect.height, window.devicePixelRatio);
+      });
+      observer.observe(canvas);
+      canvas.addEventListener('webglcontextlost', fallbackToSonar);
+    }).catch(() => {
+      if (!cancelled) fallbackToSonar();
     });
-    observer.observe(canvas);
-    canvas.addEventListener('webglcontextlost', fallbackToSonar);
     return () => {
+      cancelled = true;
       canvas.removeEventListener('webglcontextlost', fallbackToSonar);
-      observer.disconnect();
-      if (scene3d.current === scene) scene3d.current = null;
-      scene.dispose();
+      observer?.disconnect();
+      if (scene) {
+        if (scene3d.current === scene) scene3d.current = null;
+        scene.dispose();
+      }
     };
   }, [fallbackToSonar, levelId, use3D]);
 
@@ -538,7 +584,10 @@ function ConsoleSession({
       if (event.code === 'Space' && target instanceof HTMLElement && target.closest('button')) return;
       if (event.code === 'Space') event.preventDefault();
       if (event.repeat) return;
-      if (event.code === 'Space') ping();
+      if (event.code === 'Space') {
+        simulation.current.setEyesHeld(true);
+        ping();
+      }
       else if (event.code === 'KeyF') whisper();
       else if (event.code === 'KeyE') fireTorpedo();
       else if (event.code === 'KeyQ') deployFlare();
@@ -547,6 +596,7 @@ function ConsoleSession({
       else if (event.code === 'KeyV') toggleCamera();
     }
     function keyup(event: KeyboardEvent) {
+      if (event.code === 'Space') simulation.current.setEyesHeld(false);
       keys.current.delete(event.code);
       if (!event.shiftKey) shiftHeld.current = false;
     }
@@ -643,6 +693,9 @@ function ConsoleSession({
         sector: next.dive.sector,
         predatorState: next.dive.predator.state,
         predatorDist,
+        levelId: next.dive.levelId,
+        playerPos: next.dive.player,
+        predatorPos: next.dive.predator,
         active,
       });
       const still = motion.current.manual || motion.current.system;
@@ -663,6 +716,12 @@ function ConsoleSession({
         sound.playExplosion(next.dive.leviathanHits > before.dive.leviathanHits ? 1.35 : 1);
       }
       if (next.dive.lastCacheUnlockMs > before.dive.lastCacheUnlockMs) sound.playCacheUnlock();
+      if (next.dive.lastGateUnlockMs > before.dive.lastGateUnlockMs) sound.playLockCue('open');
+      if (next.dive.gateAlarmUntilMs > before.dive.gateAlarmUntilMs) sound.playLockCue('fail');
+      if (next.dive.dontLook.phase === 'PASS' && before.dive.dontLook.phase !== 'PASS') sound.playLeviathanBreath();
+      const nextCharging = next.dive.listeningGates.some((g) => !g.unlocked && g.bioLock.heldMs > 80);
+      const prevCharging = before.dive.listeningGates.some((g) => !g.unlocked && g.bioLock.heldMs > 80);
+      if (nextCharging && !prevCharging) sound.playLockCue('charge');
       const terminal = before.dive.outcome === null && next.dive.outcome !== null;
       if (radioSession !== simulation.current) {
         radioSession = simulation.current;
@@ -737,6 +796,7 @@ function ConsoleSession({
       if (time - reactTime >= 100 || next.dive.status !== before.dive.status || scare.bannerText !== lastBanner) {
         reactTime = time;
         const mission = guideTracker.update(next.dive, live);
+        if (mission.allComplete) markTutorialSeen();
         setGuide((previous) => previous.completed.every((done, index) => done === mission.completed[index]) ? previous : mission);
         if (scare.bannerText !== lastBanner || Math.abs(scare.redAlertAlpha - lastRedAlert) > 0.04) {
           lastBanner = scare.bannerText;
@@ -764,20 +824,24 @@ function ConsoleSession({
   const mineFlash = Math.min(1, Math.max(0, (dive.hullFlashUntilMs - dive.elapsedMs) / 1200));
   const supplyAge = dive.elapsedMs - dive.lastSupplyMs;
   const supply = dive.lastSupplyMs > 0 && supplyAge < 2300;
-  const checkpointSaved = dive.lastCheckpointMs > 0 && dive.elapsedMs - dive.lastCheckpointMs < 2600;
-  const checkpointRespawn = dive.lastRespawnMs > 0 && dive.elapsedMs - dive.lastRespawnMs < 2800;
-  const cacheAge = dive.elapsedMs - dive.lastCacheUnlockMs;
-  const cacheUnlocked = dive.lastCacheUnlockMs > 0 && cacheAge < 2200;
-  const deepEchoActive = dive.deepEchoUntilMs > dive.elapsedMs;
-  const approachingGate = dive.listeningGates.find((g) => g.x - dive.player.x > -24 && g.x - dive.player.x <= 240);
-  const gateProgress = approachingGate ? Math.max(approachingGate.syncProgress, approachingGate.bypassProgress) : 0;
-  const gateStage = approachingGate?.unlocked ? 'open' : gateProgress > 0 ? 'sync' : 'lock';
   const altitude = Math.round(dive.player.z);
   const altitudeLabel = `${altitude > 0 ? '+' : ''}${altitude} m`;
   const junction = junctionReadout(dive);
   const calmPct = Math.round(dive.calmSync * 100);
-  const breathArrow = dive.breathPhase === 'INHALE' ? '▲ INHALE' : dive.breathPhase === 'EXHALE' ? '▼ EXHALE' : '• STEADY';
-  const fatalError = sensorError && !sensorError.recoverable ? describeSensorError(sensorError.code) : null;
+  const hudMessage = pickHudMessage({
+    dive,
+    assistActive: !live || assistMode,
+    deltaBpm: view.deltaBpm,
+    breathBpm: view.frame.breathBpm,
+    scareBanner: scareUi.banner,
+    guide,
+    showTutorial: guideVisible,
+    radioText: radioCue ? VOICE_LINES[radioCue] : null,
+    pushFps: lightStats?.pushFps ?? null,
+    pulseConf: lost ? null : view.frame.pulseConf,
+    lost,
+  });
+  const fatalError = sensorError && !sensorError.recoverable ? describeSensorError(sensorError.code, sensorError.message) : null;
   const outcome = dive.outcome ? OUTCOMES[dive.outcome] : null;
   const status = fatalError ? [fatalError.title, fatalError.action] : outcome ?? (lost ? ['SIGNAL LOST', live ? 'Dive held while awaiting fresh telemetry.'
     : 'Dive held. Restore a signal profile in Settings.']
@@ -801,11 +865,12 @@ function ConsoleSession({
             </svg>
             <h1>HULLBEAT</h1>
             <span className={`hb-fixture${live ? ' hb-live' : ''}`}
-              title={live ? 'Live IPC' : 'Synthetic signals · camera off'}><i />{live ? 'LIVE' : 'FIXTURE'}</span>
+              title={live ? 'Live IPC' : 'Synthetic signals · camera off'}><i />{!live ? 'FIXTURE · UNRANKED' : assistMode || dive.unranked ? 'LIVE · UNRANKED' : 'LIVE'}</span>
           </div>
           <div className="hb-attribution" aria-label={live ? 'Live signal sources' : 'Synthetic signal sources'}>
             {ATTESTATIONS.map(({ Icon, label, detail }) => (
-              <div key={label}><Icon size={16} aria-hidden="true" /><span><b>{label}</b><small>{detail}</small></span></div>
+              <div key={label}><Icon size={16} aria-hidden="true" /><span><b>{label}</b>
+                <small>{live && label === 'Shutter' ? view.eyeState ?? 'Tracking' : detail}</small></span></div>
             ))}
           </div>
           <div className="hb-toolbar">
@@ -835,6 +900,8 @@ function ConsoleSession({
                     {PROFILES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                   </select>
                 </>}
+                {live && onAssistModeChange && <label className="hb-motion"><input type="checkbox" checked={assistMode}
+                  onChange={event => onAssistModeChange(event.currentTarget.checked)} /> Assist (F / Space) · unranked for this dive</label>}
                 {live && onCameraPresetChange && <>
                   <label htmlFor="hb-cam-preset">Camera enhance {lightStats ? `(Light ${lightStats.luma}/255)` : ''}</label>
                   <select id="hb-cam-preset" value={cameraPreset} onChange={(event) => {
@@ -913,82 +980,15 @@ function ConsoleSession({
             <strong>{altitudeLabel}</strong>
           </div>
           <div className="hb-junction" aria-label="Junction compass">
-            <div className="hb-junction-meta">
-              <strong>{junction.fork ? (junction.fork.distance ? `JUNCTION · ${junction.fork.distance}m` : 'JUNCTION · IN FORK') : 'NAVIGATION'}</strong>
-              <span>{junction.gateDistance !== null ? `GATE ${junction.gateDistance}m` : 'GATE —'}</span>
-              <span>{junction.cacheDistance !== null ? `VOICE CACHE ${junction.cacheDistance}m` : 'CACHE —'}</span>
-            </div>
-            {junction.fork && <div className="hb-junction-roads">
-              <span data-road="NORTH" data-active={junction.fork.activeSide === 'NORTH'}>
-                ▲ NORTH · {junction.fork.north}{junction.fork.activeSide === 'NORTH' && <b> ACTIVE</b>}
-              </span>
-              <span data-road="SOUTH" data-active={junction.fork.activeSide === 'SOUTH'}>
-                ▼ SOUTH · {junction.fork.south}{junction.fork.activeSide === 'SOUTH' && <b> ACTIVE</b>}
-              </span>
-            </div>}
+            <strong>{junction.fork ? (junction.fork.distance ? `FORK ${junction.fork.distance}m` : `IN FORK · ${junction.fork.activeSide ?? 'MID'}`) : `SECTOR 0${dive.sector}`}</strong>
+            <span>{junction.gateDistance !== null ? `GATE ${junction.gateDistance}m` : 'GATE —'}</span>
+            <span>{junction.cacheDistance !== null ? `CACHE ${junction.cacheDistance}m` : 'CACHE —'}</span>
           </div>
-          <div className="hb-guide-dock">
-            {!outcome && <CameraSignalReadout pushFps={lightStats?.pushFps} pulseConf={lost ? null : view.frame.pulseConf} />}
-            {!status && <SignalImpactRibbon impacts={dive.signalImpacts} elapsedMs={dive.elapsedMs} />}
-            {guideVisible && !status && <div className="hb-guide-bar">
-              <div className="hb-guide-copy" aria-live="polite">
-                <strong>{guide.allComplete ? 'MISSION COMPLETE' : `[${guide.badge}] ${guide.title}`}</strong>
-                {!guide.allComplete && <p>{guide.instruction}</p>}
-              </div>
-              <div className="hb-guide-steps" aria-label={`${guide.completed.filter(Boolean).length} of 4 steps complete`}>
-                {PROGRESS_STEPS.map((step, i) => <i key={step} data-done={guide.completed[i]} aria-hidden="true" />)}
-              </div>
-              <button type="button" className="hb-guide-close" aria-label="Dismiss mission guide"
-                onClick={() => { audio.current?.playKeyClick('switch'); setGuideVisible(false); manualButton.current?.focus(); }}>
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>}
-            <div className="hb-viewport-status" aria-live="polite">
-              {scareUi.banner && !status && <span className="hb-scare-pill">{scareUi.banner}</span>}
-              {dive.boosting && !status && <span>FLANK BOOST</span>}
-              {dive.leviathanStunMs > 0 && !status && <span className="hb-salvage-pill">LEVIATHAN STUNNED</span>}
-              {supply && <span className="hb-pickup-pill">SUPPLY &amp; O₂ · +30% O₂ · +1 HULL · +1 TORP</span>}
-              {checkpointRespawn ? <span className="hb-checkpoint-pill">CHECKPOINT RESTORED · NO RETRIES LEFT</span>
-                : checkpointSaved && <span className="hb-checkpoint-pill">CHECKPOINT SAVED · {dive.checkpointRetries} RETRY</span>}
-              {cacheUnlocked && <span className="hb-cache-pill">VOICE CACHE UNLOCKED · +1 TORP · +1 FLARE</span>}
-              {dive.gateAlarmUntilMs > dive.elapsedMs && !status && <span className="hb-scare-pill">GATE ALARM BREACH · +180m NOISE</span>}
-              {!status && dive.predator.searchlight?.contact === 'DETECTED' && <span className="hb-scare-pill">SEARCHLIGHT CONTACT · HOLD BREATH TO EVADE</span>}
-              {!status && dive.predator.searchlight?.contact === 'EVADED' && <span className="hb-checkpoint-pill">SWEEP EVADED · FLOODLIGHTS OFF</span>}
-              {!status && dive.blackout && <span className="hb-blackout-pill">
-                {dive.blackout.reveal === 'DEEP_ECHO' ? 'BLACKOUT · DEEP ECHO WIREFRAME'
-                  : dive.blackout.reveal === 'SONAR' ? 'BLACKOUT · SHORT-RANGE SONAR'
-                    : 'BLACKOUT · CLOSE EYES 0.5s OR PRESS SPACE'}
-              </span>}
-            </div>
-            {radioCue && !outcome && !status && <div className="hb-radio-caption" role="status">
-              <strong>HB–02 RADIO</strong><span>{VOICE_LINES[radioCue]}</span>
-            </div>}
-          </div>
-          {approachingGate && !status && (
-            <aside className="hb-gate-hud" data-stage={gateStage} aria-label="Bio-Lock Iris">
-              <div className="hb-gate-hud-head">
-                <strong>BIO-LOCK IRIS · {Math.max(0, Math.round(approachingGate.x - dive.player.x))}m</strong>
-                <span role="status">{gateStage === 'open' ? 'OPEN' : gateStage === 'sync' ? 'SYNCING' : 'LOCKED'}</span>
-              </div>
-              <div className="hb-gate-bar" aria-hidden="true">
-                <i style={{ width: `${gateStage === 'open' ? 100 : Math.round(gateProgress * 100)}%` }} />
-              </div>
-              <p>{gateStage === 'open' ? 'Align with the glowing central aperture and throttle through.'
-                : 'CALM BREATH (2.5s) OR HOLD BREATH TO OPEN — OR RAM [ALARM]'}</p>
-            </aside>
-          )}
-          {!status && (
-            <div className="hb-biosync-strip" aria-label="Presage biometric gameplay status">
-              <span className="hb-bio-chip" data-active={dive.deadSilentActive || dive.silentBallastActive}
-                title={dive.deadSilentActive ? 'Optional tactic. Resume normal breathing whenever needed.' : undefined}>
-                {dive.deadSilentActive
-                  ? `DEAD SILENT · 10m · O₂ ×2.4 · ${Math.ceil((DEAD_SILENT_CHARGE_MS + DEAD_SILENT_WINDOW_MS - dive.flatBreathMs) / 1000)}s`
-                  : dive.silentBallastActive ? 'SILENT BALLAST · -35% RING · +O₂' : `BIO-CALM ${calmPct}% · ${breathArrow}`}
-              </span>
-              {deepEchoActive && <span className="hb-bio-chip hb-bio-echo">EYE SHUTTER · DEEP ECHO 2× STUN</span>}
-              {junction.cacheDistance !== null && junction.cacheDistance <= 110 && <span className="hb-bio-chip hb-bio-voice">VOICE CACHE · SPEAK ALOUD</span>}
-            </div>
-          )}
+          {!status && <CommsDock message={hudMessage} dive={dive} onDismissTutorial={() => {
+            audio.current?.playKeyClick('switch');
+            markTutorialSeen();
+            setGuideVisible(false);
+          }} />}
           {!use3D && <div className="hb-scale" aria-hidden="true"><i />100 m</div>}
           <div className="hb-extraction"><span>EXTRACTION</span><ChevronRight size={14} aria-hidden="true" />
             {Math.round(dive.lengthM - dive.player.x).toLocaleString('en-US')} m</div>
@@ -1006,7 +1006,9 @@ function ConsoleSession({
               <video ref={pipVideoRef} className="hb-pip-video"
                 style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? 95, lightStats?.backlit, lightStats?.gain) }}
                 aria-label="Mirrored live camera preview" muted playsInline autoPlay />
-              <span role="status">FACE LIGHT · {lightStats?.statusLabel ?? 'Checking'}</span>
+              <span role="status">EYES · {view.eyeState ?? 'Tracking'}</span>
+              {view.lastEyeHoldMs != null && <span>LAST HOLD · {(view.lastEyeHoldMs / 1000).toFixed(2)}s</span>}
+              <span>FACE LIGHT · {lightStats?.statusLabel ?? 'Checking'}</span>
             </> : <SyntheticPreview />}
           </section>}
           {sensorError?.recoverable && <p className="hb-sensor-banner" role="status">{sensorError.message || sensorError.code}</p>}
@@ -1035,7 +1037,8 @@ function ConsoleSession({
         <button type="button" className="hb-telemetry-tab" ref={telemetryTab} aria-expanded={telemetryOpen} aria-controls="hb-telemetry"
           title="Telemetry [Tab]" onClick={toggleTelemetry}>{telemetryOpen ? '▶' : '◀'} TELEMETRY</button>
         <div className="hb-telemetry-drawer" id="hb-telemetry" inert={!telemetryOpen}>
-          <TelemetryRail view={view} preview={preview} use3D={use3D} controlsDisabled={paused || lost || !!outcome || !!fatalError}
+          <TelemetryRail view={view} preview={preview} use3D={use3D} assistActive={!live || assistMode}
+            controlsDisabled={paused || lost || !!outcome || !!fatalError} pushFps={lightStats?.pushFps ?? null} pulseConf={lost ? null : view.frame.pulseConf}
             onPing={ping} onWhisper={whisper} onTorpedo={fireTorpedo} onFlare={deployFlare} onPreview={togglePreview} onCamera={toggleCamera}
             onHold={(id, key) => { unlockAudio(); audio.current?.playKeyClick('steer'); touches.current.set(id, key); }}
             onRelease={(id) => touches.current.delete(id)}
@@ -1076,7 +1079,7 @@ function ConsoleSession({
               <dt>E / Left Click</dt><dd>Acoustic Torpedo (3 max). Demolishes mines or stuns the Leviathan for 7s; triggers a +160 m noise burst.</dd>
               <dt>Q</dt><dd>Countermeasure Flare (2 charges, 14s recharge). Blinds and diverts a hunting Leviathan for 6s.</dd>
               <dt>Eye shutter (0.5s) / SPACE</dt><dd>Active Sonar. Closing your eyes for 0.5s in live mode fires Deep Echolocation (620m cyan scan + 2× Leviathan torpedo stun = 14s).</dd>
-              <dt>Speak aloud / F</dt><dd>Drop a Decoy Echo AND shatter sealed violet Voice Resonance Caches (+1 Torpedo &amp; +1 Flare) in live mode.</dd>
+              <dt>Visual speech</dt><dd>Mouth words to drop a Decoy Echo. No microphone. F substitutes only in Assist or Fixture.</dd>
               <dt>V / P / M / Esc</dt><dd>Switch 3D chase/cockpit dome view, toggle PIP preview, mute audio, or pause.</dd>
               <dt>Tab / B</dt><dd>Open telemetry from the viewport, or toggle biometric scopes. Neither drawer pauses the dive.</dd>
             </dl>
@@ -1087,8 +1090,8 @@ function ConsoleSession({
               <dt>Depth-layered mines and arches</dt><dd>Ascend over seabed mines and dive below overhead arches. Mine contact costs one hull plate.</dd>
               <dt>Supply &amp; O₂ Beacons</dt><dd>Restore +30% O₂, +1 hull plate, and +1 torpedo at each beacon, up to capacity.</dd>
               <dt>Checkpoint Buoys</dt><dd>Pass close to save your supplies and position. One hull breach per dive can return you to the latest buoy.</dd>
-              <dt>Bio-Lock Iris Gates</dt><dd>Open the central aperture with calm breathing for 2.5s, a calm pulse, or Dead Silent. Throttling against a locked iris can force it open at the cost of an alarm burst.</dd>
-              <dt>Sonic Seal Vaults</dt><dd>Speak within 110 m of a violet vault to open it and get +1 Torpedo &amp; +1 Flare. Press F for a keyboard decoy if visual speech is unavailable.</dd>
+              <dt>Bio-Lock Iris Gates</dt><dd>Stop within 115 m. Follow each prompt until it reaches 100%, then align with the center. Breathe normally and steadily; no breath hold is required. Only assisted or offline Casual can ram (-1 hull).</dd>
+              <dt>Sonic Seal Vaults</dt><dd>Mouth words within 135 m of a violet vault for +1 Torpedo &amp; +1 Flare.</dd>
               <dt>Anglerfish Leviathan</dt><dd>A higher pulse lets it hear farther and hunt faster. In Sectors 2–3, move outside the sweep or use Dead Silent to cut floodlights and evade detection.</dd>
               <dt>Blackout pockets</dt><dd>Close your eyes for 0.5s to reveal terrain and double torpedo stun time. SPACE gives a shorter-range sonar view without a shutter signal.</dd>
             </dl>

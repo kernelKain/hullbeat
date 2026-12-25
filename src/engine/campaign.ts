@@ -1,4 +1,5 @@
 import type { ComposureGrade, DiveSessionLog } from '../shared/contracts';
+import { DEFAULT_DIFFICULTY, type DifficultyId } from './difficulty';
 import type { Sector } from './predatorAi';
 
 export const LEVEL_IDS = [1, 2, 3] as const;
@@ -14,7 +15,6 @@ export interface CampaignFork {
 export interface CampaignLevel {
   id: LevelId;
   name: string;
-  difficulty: 'Easy' | 'Medium' | 'Hard';
   lengthM: number;
   checkpointXs: readonly number[];
   gateXs: readonly number[];
@@ -26,7 +26,7 @@ export interface CampaignLevel {
 
 export const CAMPAIGN_LEVELS: Readonly<Record<LevelId, CampaignLevel>> = {
   1: {
-    id: 1, name: 'THE SUNLIT SHELF', difficulty: 'Easy', lengthM: 3600,
+    id: 1, name: 'THE SUNLIT SHELF', lengthM: 3600,
     checkpointXs: [1140, 2370], gateXs: [900, 1970, 3210], predatorSpeed: 0.92,
     searchlightSectors: [], blackouts: [],
     forks: [
@@ -35,7 +35,7 @@ export const CAMPAIGN_LEVELS: Readonly<Record<LevelId, CampaignLevel>> = {
     ],
   },
   2: {
-    id: 2, name: 'THE SUNKEN GRAVEYARD', difficulty: 'Medium', lengthM: 4400,
+    id: 2, name: 'THE SUNKEN GRAVEYARD', lengthM: 4400,
     checkpointXs: [1350, 2520, 3650], gateXs: [1100, 2100, 2920, 4030], predatorSpeed: 1.08,
     searchlightSectors: [2], blackouts: [{ id: 'wreck-blackout', startX: 1770, endX: 2020 }],
     forks: [
@@ -45,7 +45,7 @@ export const CAMPAIGN_LEVELS: Readonly<Record<LevelId, CampaignLevel>> = {
     ],
   },
   3: {
-    id: 3, name: 'THE HADAL CALDERA', difficulty: 'Hard', lengthM: 5200,
+    id: 3, name: 'THE HADAL CALDERA', lengthM: 5200,
     checkpointXs: [1020, 2090, 3350, 4630], gateXs: [920, 1680, 2890, 3810, 4890], predatorSpeed: 1.18,
     searchlightSectors: [2, 3], blackouts: [
       { id: 'ash-blackout', startX: 1980, endX: 2310 },
@@ -65,12 +65,15 @@ export interface BestGrades {
   readonly composure: ComposureGrade;
 }
 
+export type LevelGradesByDifficulty = Readonly<Partial<Record<DifficultyId, BestGrades>>>;
+
 export interface CampaignProgress {
-  readonly version: 1;
-  readonly completed: Readonly<Partial<Record<LevelId, BestGrades>>>;
+  readonly version: 2;
+  readonly completed: Readonly<Partial<Record<LevelId, LevelGradesByDifficulty>>>;
 }
 
-type CampaignResult = Pick<DiveSessionLog, 'outcome' | 'silentRunningGrade'> & { composure?: { grade: ComposureGrade } };
+type CampaignResult = Pick<DiveSessionLog, 'outcome' | 'silentRunningGrade' | 'difficulty' | 'assisted' | 'unranked' | 'synthetic'>
+  & { composure?: { grade: ComposureGrade } };
 
 const GRADES = ['C', 'B', 'A', 'S'] as const;
 export function isCampaignGrade(value: unknown): value is ComposureGrade {
@@ -78,22 +81,42 @@ export function isCampaignGrade(value: unknown): value is ComposureGrade {
 }
 
 export function createCampaignProgress(): CampaignProgress {
-  return { version: 1, completed: {} };
+  return { version: 2, completed: {} };
 }
 
-export function isLevelUnlocked(progress: CampaignProgress, id: LevelId): boolean {
-  return LEVEL_IDS.filter(level => level < id).every(level => Boolean(progress.completed[level]));
+export function getBestGrades(progress: CampaignProgress, id: LevelId, difficulty: DifficultyId = DEFAULT_DIFFICULTY): BestGrades | undefined {
+  return progress.completed[id]?.[difficulty];
+}
+
+export function countClearedLevels(progress: CampaignProgress, difficulty?: DifficultyId): number {
+  return LEVEL_IDS.filter((id) => {
+    const entry = progress.completed[id];
+    if (!entry) return false;
+    return difficulty ? Boolean(entry[difficulty]) : Object.keys(entry).length > 0;
+  }).length;
 }
 
 function bestGrade(previous: ComposureGrade | undefined, next: ComposureGrade): ComposureGrade {
   return previous && GRADES.indexOf(previous) > GRADES.indexOf(next) ? previous : next;
 }
 
-export function completeCampaignLevel(progress: CampaignProgress, id: LevelId, result: CampaignResult): CampaignProgress {
-  if (!isLevelUnlocked(progress, id) || result.outcome !== 'EXTRACTED') return progress;
-  const previous = progress.completed[id];
+export function completeCampaignLevel(
+  progress: CampaignProgress,
+  id: LevelId,
+  result: CampaignResult,
+  difficulty: DifficultyId = result.difficulty ?? DEFAULT_DIFFICULTY,
+): CampaignProgress {
+  if (result.outcome !== 'EXTRACTED' || result.assisted || result.unranked || result.synthetic) return progress;
+  const levelEntry = progress.completed[id];
+  const previous = levelEntry?.[difficulty];
   const silentRunning = bestGrade(previous?.silentRunning, isCampaignGrade(result.silentRunningGrade) ? result.silentRunningGrade : 'C');
   const composure = bestGrade(previous?.composure, result.composure?.grade ?? 'C');
   if (previous?.silentRunning === silentRunning && previous.composure === composure) return progress;
-  return { ...progress, completed: { ...progress.completed, [id]: { silentRunning, composure } } };
+  return {
+    ...progress,
+    completed: {
+      ...progress.completed,
+      [id]: { ...levelEntry, [difficulty]: { silentRunning, composure } },
+    },
+  };
 }

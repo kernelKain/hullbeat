@@ -359,7 +359,6 @@ function trench(scene: THREE.Scene, sphere: THREE.SphereGeometry, basalt: Proced
     const color = index === 0 ? AMBER : RED;
     const beacon = glow(scene, new THREE.BoxGeometry(7, 3, 15), color, 0.93, [x - 13, 33, center]);
     beacon.rotation.z = -0.14;
-    pointLight(scene, color, 460, 95, [x - 14, 27, center]);
   }
   return { wire, rock, floorMaterial, godRayMat, magmaFissures };
 }
@@ -401,7 +400,6 @@ function extraction(scene: THREE.Scene, endX: number) {
     solid(innerIris, finGeo, metal, [0, Math.cos(angle) * 20.5, Math.sin(angle) * 20.5]).rotation.x = angle + 0.35;
   }
   pointLight(gate, MINT, 1250, 220, [-10, 7, 0]);
-  pointLight(gate, CYAN, 900, 160, [32, 0, 0]);
   return { halo, innerIris };
 }
 
@@ -544,6 +542,30 @@ function leviathan(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: THREE
   return { root, jaw, tail, fin, lure, light, detection, weakSpotHalo, skin, eyes, crown };
 }
 
+function createDontLookEye(scene: THREE.Scene) {
+  const root = new THREE.Group();
+  const sclera = new THREE.Mesh(
+    new THREE.SphereGeometry(5.6, 20, 16),
+    new THREE.MeshStandardMaterial({ color: 0x1b0b12, roughness: 0.25, metalness: 0.15 }),
+  );
+  const iris = new THREE.Mesh(
+    new THREE.SphereGeometry(3.2, 18, 14),
+    new THREE.MeshBasicMaterial({ color: 0xff6b2c }),
+  );
+  iris.position.set(0, 0, 3.1);
+  const pupil = new THREE.Mesh(
+    new THREE.BoxGeometry(0.65, 4.9, 1.2),
+    new THREE.MeshBasicMaterial({ color: 0x040204 }),
+  );
+  pupil.position.set(0, 0, 5.8);
+  const glow = new THREE.PointLight(0xff4e1f, 95, 48, 1.5);
+  glow.position.set(0, 0, 8);
+  root.add(sclera, iris, pupil, glow);
+  root.visible = false;
+  scene.add(root);
+  return { root };
+}
+
 function createPhantomSilhouette(scene: THREE.Scene) {
   const root = new THREE.Group();
   root.visible = false;
@@ -574,7 +596,7 @@ interface GateVisual {
   guides: GlowMesh[];
   opening: number;
 }
-interface CacheVisual { root: THREE.Group; crystal: THREE.Mesh; rings: [GlowMesh, GlowMesh]; light: THREE.PointLight }
+interface CacheVisual { root: THREE.Group; crystal: THREE.Mesh; rings: [GlowMesh, GlowMesh] }
 interface TorpedoVisual { root: THREE.Group; wake: GlowMesh }
 interface FlareVisual { root: THREE.Group; core: GlowMesh; halo: GlowMesh; light: THREE.PointLight }
 interface ExplosionVisual { root: THREE.Group; ring: GlowMesh; core: GlowMesh; shards: GlowMesh[]; dirs: XYZ[] }
@@ -743,8 +765,7 @@ function worldObjects(scene: THREE.Scene, sphere: THREE.SphereGeometry, ring: TH
     const r1 = glow(root, new THREE.TorusGeometry(8.2, 0.32, 6, 28), 0xe2a8ff, 0.78, [0, 2, 0]);
     const r2 = glow(root, new THREE.TorusGeometry(11.4, 0.24, 6, 28), AMBER, 0.65, [0, 2, 0]);
     r2.rotation.x = Math.PI / 2;
-    const light = pointLight(root, 0xc97cff, 260, 88, [0, 4, 0]);
-    caches.set(cache.id, { root, crystal, rings: [r1, r2], light });
+    caches.set(cache.id, { root, crystal, rings: [r1, r2] });
   }
   return { mines, supplies, checkpoints, gates, caches };
 }
@@ -892,11 +913,51 @@ function wrap(value: number, span: number, origin: number) {
   return ((value - origin) % span + span) % span + origin;
 }
 
+export class AutoResolutionScaler {
+  private emaMs = 16;
+  private overBudgetMs = 0;
+  private underBudgetMs = 0;
+  private scale = 1;
+  private readonly steps = [1, 0.85, 0.72, 0.6];
+  private stepIdx = 0;
+
+  getScale(): number { return this.scale; }
+
+  recordFrameMs(frameMs: number): boolean {
+    if (!Number.isFinite(frameMs) || frameMs <= 0 || frameMs > 500) return false;
+    this.emaMs = this.emaMs * 0.88 + frameMs * 0.12;
+    if (this.emaMs > 22) {
+      this.overBudgetMs += frameMs;
+      this.underBudgetMs = 0;
+      if (this.overBudgetMs >= 1200 && this.stepIdx < this.steps.length - 1) {
+        this.stepIdx += 1;
+        this.scale = this.steps[this.stepIdx]!;
+        this.overBudgetMs = 0;
+        return true;
+      }
+    } else if (this.emaMs < 14) {
+      this.underBudgetMs += frameMs;
+      this.overBudgetMs = 0;
+      if (this.underBudgetMs >= 3000 && this.stepIdx > 0) {
+        this.stepIdx -= 1;
+        this.scale = this.steps[this.stepIdx]!;
+        this.underBudgetMs = 0;
+        return true;
+      }
+    } else {
+      this.overBudgetMs = Math.max(0, this.overBudgetMs - frameMs * 0.5);
+    }
+    return false;
+  }
+}
+
 export class AbyssalScene {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly composer: EffectComposer;
   private readonly bloomPass: UnrealBloomPass;
   private readonly bloomGov = new BloomPerformanceGovernor();
+  private readonly resScaler = new AutoResolutionScaler();
+  private baseDpr = 1;
   private readonly basaltTextures: ProceduralTextureSet;
   private readonly hullTextures: ProceduralTextureSet;
   private readonly scene = new THREE.Scene();
@@ -916,6 +977,7 @@ export class AbyssalScene {
   private readonly predator: ReturnType<typeof leviathan>;
   private readonly searchlight: THREE.Mesh<THREE.ConeGeometry, ReturnType<typeof createVolumetricBeamMaterial>>;
   private readonly phantom: ReturnType<typeof createPhantomSilhouette>;
+  private readonly dontLookEye: ReturnType<typeof createDontLookEye>;
   private readonly features: ReturnType<typeof worldObjects>;
   private readonly combat: ReturnType<typeof createCombatPools>;
   private readonly snow: ReturnType<typeof particles>;
@@ -935,7 +997,8 @@ export class AbyssalScene {
   constructor({ canvas, width, height, dpr = globalThis.devicePixelRatio || 1, levelId }: AbyssalSceneOptions) {
     scheduleContextRelease(canvas, null);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', alpha: false });
-    this.pixelRatio = dpr;
+    this.baseDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(dpr, 1.25) : 1;
+    this.pixelRatio = this.baseDpr;
     try {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.scene.background = this.bgColor;
@@ -974,10 +1037,11 @@ export class AbyssalScene {
       this.searchlight.visible = false;
       this.scene.add(this.searchlight);
       this.phantom = createPhantomSilhouette(this.scene);
+      this.dontLookEye = createDontLookEye(this.scene);
       this.features = worldObjects(this.scene, sphere, ring, this.basaltTextures, this.hullTextures, levelId);
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, width), Math.max(1, height)), 0.34, 0.32, 0.88);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2))), 0.34, 0.32, 0.88);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
       this.combat = createCombatPools(this.scene, sphere, ring);
@@ -1003,12 +1067,13 @@ export class AbyssalScene {
 
   resize(width: number, height: number, dpr = this.pixelRatio): void {
     if (this.disposed || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
-    this.pixelRatio = Number.isFinite(dpr) && dpr > 0 ? Math.min(dpr, 1.25) : 1;
+    this.baseDpr = Number.isFinite(dpr) && dpr > 0 ? Math.min(dpr, 1.25) : 1;
+    this.pixelRatio = Math.max(0.5, this.baseDpr * this.resScaler.getScale());
     if (this.renderer.getPixelRatio() !== this.pixelRatio) this.renderer.setPixelRatio(this.pixelRatio);
     this.renderer.setSize(width, height, false);
     this.composer?.setPixelRatio(this.pixelRatio);
     this.composer?.setSize(width, height);
-    this.bloomPass?.resolution.set(width, height);
+    this.bloomPass?.resolution.set(Math.max(1, Math.floor(width / 2)), Math.max(1, Math.floor(height / 2)));
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
   }
@@ -1078,6 +1143,7 @@ export class AbyssalScene {
     this.updateFeatures(dive, t, scan, damping);
     this.updateCombat(dive, t);
     this.updatePhantom(dive.player, scare?.silhouetteProgress ?? null);
+    this.updateDontLookEye(dive, t, reducedMotion);
     this.updateSnow(dive.player, t, dive.levelId);
 
     if (progress !== null) {
@@ -1129,7 +1195,18 @@ export class AbyssalScene {
     this.camera.position.lerp(this.nextPosition, damping);
     this.cameraTarget.lerp(this.nextTarget, damping);
     this.camera.lookAt(this.cameraTarget);
-    if (dt > 0) this.bloomGov.recordFrameMs(dt * 1000);
+    if (dt > 0) {
+      const frameMs = dt * 1000;
+      this.bloomGov.recordFrameMs(frameMs);
+      if (this.resScaler.recordFrameMs(frameMs)) {
+        const nextPr = Math.max(0.5, this.baseDpr * this.resScaler.getScale());
+        if (Math.abs(nextPr - this.pixelRatio) > 0.01) {
+          this.pixelRatio = nextPr;
+          this.renderer.setPixelRatio(nextPr);
+          this.composer?.setPixelRatio(nextPr);
+        }
+      }
+    }
     if (this.bloomGov.shouldUseBloom(reducedMotion)) {
       this.composer.render();
     } else {
@@ -1295,7 +1372,6 @@ export class AbyssalScene {
       visual.crystal.position.y = 2 + Math.sin(t * 2.4 + cache.x) * 1.6;
       visual.rings[0].rotation.z = t * 1.2;
       visual.rings[1].rotation.y = -t * 1.5;
-      visual.light.intensity = 240 + 70 * Math.sin(t * 4.2);
     }
   }
 
@@ -1342,6 +1418,20 @@ export class AbyssalScene {
     });
   }
 
+  private updateDontLookEye(dive: ConsoleFrame['dive'], t: number, reducedMotion: boolean) {
+    const dl = dive.dontLook;
+    if (dl.phase !== 'WARN' && dl.phase !== 'PASS') {
+      this.dontLookEye.root.visible = false;
+      return;
+    }
+    this.dontLookEye.root.visible = true;
+    const sweep = dl.phase === 'WARN' ? -1.15 + dl.progress * 0.45 : -0.7 + dl.progress * 1.45;
+    const [wx, wy, wz] = toWorldPosition(dive.player);
+    const jitter = reducedMotion ? 0 : Math.sin(t * 9) * 0.45;
+    this.dontLookEye.root.position.set(wx + 24, wy + jitter, wz + sweep * 18);
+    this.dontLookEye.root.lookAt(wx, wy, wz);
+  }
+
   private updatePhantom(player: Point, progress: number | null) {
     this.phantom.root.visible = progress !== null;
     if (progress === null) return;
@@ -1361,6 +1451,15 @@ export class AbyssalScene {
     positions.needsUpdate = true;
   }
 
+  getResourceStats(): { geometries: number; textures: number; programs: number; resolutionScale: number } {
+    return {
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+      programs: this.renderer.info.programs?.length ?? 0,
+      resolutionScale: this.resScaler.getScale(),
+    };
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -1368,6 +1467,7 @@ export class AbyssalScene {
     disposeSceneGraph(this.scene, textures);
     for (const pass of this.composer?.passes ?? []) pass.dispose();
     this.composer?.dispose();
+    this.renderer.renderLists?.dispose?.();
     this.renderer.dispose();
     scheduleContextRelease(this.renderer.domElement, () => this.renderer.forceContextLoss());
   }

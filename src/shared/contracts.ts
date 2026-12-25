@@ -53,6 +53,7 @@ export interface BiometricFrame {
   seq: number;
   monoMs: number;
   pulseBpm: number | null;
+  pulseMs?: number | null;
   pulseConf: number;
   pulseStable: boolean;
   ppgTrace: number[];
@@ -61,9 +62,12 @@ export interface BiometricFrame {
   breathStable: boolean;
   breathTrace: number[];
   breathTraceMs?: number | null;
+  talkingMs?: number | null;
+  eyeMs?: number | null;
   isTalking: boolean;
   isBlinking: boolean;
   earScore: number | null;
+  faceDetected?: boolean;
   opticalCode: number;
   opticalHint: string;
   sensorMode: SensorMode;
@@ -116,8 +120,18 @@ export interface DiveEvent {
   y: number;
 }
 
+export type DifficultyId = 'casual' | 'tryhard' | 'no_mercy' | 'skill_issue' | 'touch_grass';
+
 export interface DiveSessionLog {
   levelId?: 1 | 2 | 3;
+  difficulty?: DifficultyId;
+  assisted?: boolean;
+  synthetic?: boolean;
+  gateSignals?: Record<'EYES' | 'VOICE' | 'BREATH' | 'PULSE', number>;
+  unranked?: boolean;
+  dontLookClears?: number;
+  dontLookStrikes?: number;
+  flinchCount?: number;
   schemaVersion: '1.0';
   startedAtIso: string;
   durationSec: number;
@@ -148,8 +162,12 @@ export interface PreloadAPI {
   exportDive(json: DiveSessionLog, pngDataUrl: string): Promise<IpcResult<ExportDiveResult>>;
   listLocalLogCount(): Promise<IpcResult<number>>;
   deleteAllLocalLogs(): Promise<IpcResult<number>>;
+  holdCameraFrameRate?(cameraLabel: string): Promise<boolean>;
   readAudioAsset?(asset: string): Promise<ArrayBuffer | null>;
 }
+
+/** window.postMessage tag and IPC channel used to hand a camera frame port to the main process. */
+export const FRAME_PORT_CHANNEL = 'hullbeat:frame-port';
 
 export const IPC_CHANNELS = {
   START_SESSION: 'hullbeat:start-session',
@@ -161,6 +179,7 @@ export const IPC_CHANNELS = {
   LIST_LOCAL_LOG_COUNT: 'hullbeat:list-local-log-count',
   DELETE_ALL_LOCAL_LOGS: 'hullbeat:delete-all-local-logs',
   READ_AUDIO_ASSET: 'hullbeat:read-audio-asset',
+  HOLD_CAMERA_FRAME_RATE: 'hullbeat:hold-camera-frame-rate',
 } as const;
 
 export const MAX_TRACE_SAMPLES = 64;

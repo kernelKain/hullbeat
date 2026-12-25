@@ -1,4 +1,5 @@
 import { CAMPAIGN_LEVELS, type LevelId } from '../engine/campaign';
+import { DIFFICULTIES, type DifficultyId } from '../engine/difficulty';
 import { ArrowLeft, ArrowRight, Download, Radar, RotateCcw, Trash2, Trophy } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { DiveSessionLog } from '../shared/contracts';
@@ -21,7 +22,7 @@ interface DebriefScreenProps {
   coaching?: OpticalCoaching | null;
   onExport?: (log: DiveSessionLog, png: string) => Promise<string>;
   onDeleteAllLogs?: () => void;
-  onLaunchLevel?: (id: LevelId) => void;
+  onLaunchLevel?: (id: LevelId, difficulty: DifficultyId) => void;
   onMissionSelect: () => void;
   onReturnToConsent: () => void;
 }
@@ -54,12 +55,15 @@ export function DebriefScreen({
   const [exportStatus, setExportStatus] = useState<{ text: string; error: boolean } | null>(null);
   const nav = getDebriefNavigation(log, synthetic, fastLaunch);
   const busy = exporting || deleting || restarting;
-  const nextLevel = nav.next;
   const replay = nav.replay;
-  const cleared = Boolean(nextLevel || nav.campaignCleared);
+  const nextDiff = nav.nextDifficulty;
+  const cleared = Boolean(nextDiff || nav.topDifficultyCleared);
+  const currentDiffLabel = DIFFICULTIES[nav.difficulty].label;
+  const nextDiffLabel = nextDiff ? DIFFICULTIES[nextDiff].label : null;
+  const unranked = synthetic || Boolean(log.assisted || log.unranked);
   const campaignActions = <>
     {replay && onLaunchLevel && <button type="button" disabled={busy}
-      aria-describedby={fastLaunch ? 'debrief-fast-consent' : undefined} onClick={() => onLaunchLevel(replay)}>
+      aria-describedby={fastLaunch ? 'debrief-fast-consent' : undefined} onClick={() => onLaunchLevel(replay, nav.difficulty)}>
       <RotateCcw size={15} aria-hidden="true" /> Replay Level
     </button>}
     <button type="button" disabled={busy} onClick={onMissionSelect}>
@@ -93,20 +97,24 @@ export function DebriefScreen({
             <circle cx="20" cy="20" r="17.5" /><circle className="hb-emblem-ring" cx="20" cy="20" r="11" />
             <path d="M5 21h8l3-6 4 12 4-14 3 8h8M20 2v5m0 26v5M2 20h5m26 0h5M20 20l10-10" />
           </svg>
-          <h1>HULLBEAT</h1><span className="manifest-badge">POST-DIVE DEBRIEF</span>
+          <h1>HULLBEAT</h1>
+          <span className="manifest-badge">POST-DIVE DEBRIEF · {currentDiffLabel.toUpperCase()}{unranked ? ' · UNRANKED' : ''}</span>
         </div>
       </header>
 
       <div className="debrief-content">
         {cleared && <section className="debrief-unlock" aria-label="Campaign progress">
           <Trophy size={24} aria-hidden="true" />
-          <div><h2>{nextLevel ? `LEVEL ${nextLevel} UNLOCKED` : 'CAMPAIGN CLEARED'}</h2>
-            <p>{nextLevel ? CAMPAIGN_LEVELS[nextLevel].name : 'All three missions extracted. Replay any route to improve your grades.'}</p>
+          <div>
+            <h2>{nextDiffLabel ? `Try it on ${nextDiffLabel}` : 'TOUCH GRASS CLEARED'}</h2>
+            <p>{nextDiff && replay
+              ? `${CAMPAIGN_LEVELS[replay].name} cleared on ${currentDiffLabel}. ${DIFFICULTIES[nextDiff].warning}`
+              : `${replay ? CAMPAIGN_LEVELS[replay].name : 'Route'} extracted on Touch Grass. Go outside.`}</p>
           </div>
           <div className="debrief-navigation">
-            {nextLevel && onLaunchLevel && <button type="button" className="debrief-next" disabled={busy}
-              aria-describedby={nav.launch === 'fast' ? 'debrief-fast-consent' : undefined} onClick={() => onLaunchLevel(nextLevel)}>
-              {nav.launch === 'fast' ? 'Next Level (Fast Launch)' : nav.launch === 'fixture' ? 'Next Level (Offline Fixture)' : 'Next Level'}
+            {nextDiff && replay && onLaunchLevel && <button type="button" className="debrief-next" disabled={busy}
+              aria-describedby={nav.launch === 'fast' ? 'debrief-fast-consent' : undefined} onClick={() => onLaunchLevel(replay, nextDiff)}>
+              {nav.launch === 'fast' ? `Try ${nextDiffLabel} (Fast Launch)` : nav.launch === 'fixture' ? `Try ${nextDiffLabel} (Offline Fixture)` : `Try ${nextDiffLabel}`}
               <ArrowRight size={16} aria-hidden="true" />
             </button>}
             {campaignActions}
@@ -118,6 +126,7 @@ export function DebriefScreen({
         <dl className="debrief-summary" aria-label="Dive summary">
           <div className="debrief-grade"><dt>Silent Running Grade</dt><dd data-grade={log.silentRunningGrade}>{log.silentRunningGrade}</dd></div>
           <div><dt>Outcome</dt><dd data-outcome={log.outcome}>{log.outcome.replaceAll('_', ' ')}</dd></div>
+          <div><dt>Difficulty</dt><dd>{currentDiffLabel}{log.assisted ? ' (Assisted)' : ''}</dd></div>
           <div><dt>Duration</dt><dd>{formatDiveDuration(log.durationSec)}</dd></div>
           <div><dt>Resting BPM</dt><dd>{log.restingBpm ?? '—'}</dd></div>
           <div><dt>Peak ΔBPM</dt><dd>+{log.peakDeltaBpm}</dd></div>
@@ -126,7 +135,15 @@ export function DebriefScreen({
         {log.composure && <section className="debrief-mastery" aria-labelledby="debrief-mastery-title">
           <h2 id="debrief-mastery-title">Composure Mastery <strong>{log.composure.grade}</strong></h2>
           <p>{log.composure.calmSeconds}s calm · {log.composure.silentGates}/{log.levelId ? CAMPAIGN_LEVELS[log.levelId].gateXs.length : 3} silent gates · {log.composure.voiceCaches}/3 voice caches
-            {' · '}{log.composure.deepEchoPings} eye-shutter echoes · {log.composure.deadSilentUses} Dead Silent</p>
+            {' · '}{log.composure.deepEchoPings} eye-shutter echoes · {log.composure.deadSilentUses} Dead Silent
+            {((log.dontLookClears ?? 0) > 0 || (log.dontLookStrikes ?? 0) > 0) && ` · Don't Look ${log.dontLookClears ?? 0} cleared / ${log.dontLookStrikes ?? 0} struck`}
+            {(log.flinchCount ?? 0) > 0 && ` · ${log.flinchCount} flinches`}
+            {(log.unranked || log.assisted) && ' · UNRANKED'}</p>
+          {log.gateSignals && <p className="debrief-signals">
+            <b>{synthetic || log.synthetic ? 'Fixture' : unranked ? 'Unranked' : 'SmartSpectra'} · Solved iris steps</b>
+            {Object.entries(log.gateSignals).map(([signal, count]) =>
+              <span key={signal} data-used={count > 0}>{signal === 'VOICE' ? 'VISUAL SPEECH' : signal} {count}</span>)}
+          </p>}
         </section>}
         <InteractiveStripChart key={log.startedAtIso} log={log} synthetic={synthetic} />
         {coaching && <section className="debrief-coaching" aria-labelledby="debrief-coaching-title">

@@ -1,14 +1,21 @@
 import type { LevelId } from '../engine/campaign';
+import { DEFAULT_DIFFICULTY, nextDifficulty, type DifficultyId } from '../engine/difficulty';
 import type { DiveSessionLog } from '../shared/contracts';
 
-export function getDebriefNavigation(log: Pick<DiveSessionLog, 'levelId' | 'outcome'>, synthetic: boolean, fastLaunch: boolean) {
-  const replay = log.levelId ?? null;
+export function getDebriefNavigation(
+  log: Pick<DiveSessionLog, 'levelId' | 'outcome' | 'difficulty'>,
+  synthetic: boolean,
+  fastLaunch: boolean,
+) {
+  const replay: LevelId | null = log.levelId ?? null;
+  const currentDifficulty: DifficultyId = log.difficulty ?? DEFAULT_DIFFICULTY;
   const extracted = log.outcome === 'EXTRACTED';
-  const next: LevelId | null = !extracted ? null : replay === 1 ? 2 : replay === 2 ? 3 : null;
+  const nextDiff: DifficultyId | null = extracted && replay !== null ? nextDifficulty(currentDifficulty) : null;
   return {
     replay,
-    next,
-    campaignCleared: extracted && replay === 3,
+    difficulty: currentDifficulty,
+    nextDifficulty: nextDiff,
+    topDifficultyCleared: extracted && replay !== null && nextDiff === null,
     launch: synthetic ? 'fixture' : fastLaunch ? 'fast' : 'approval',
   } as const;
 }

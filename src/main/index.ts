@@ -1,6 +1,7 @@
 import path from 'node:path';
-import { app, BrowserWindow, ipcMain, session } from 'electron';
+import { app, BrowserWindow, ipcMain, session, type MessagePortMain } from 'electron';
 import {
+  FRAME_PORT_CHANNEL,
   IPC_CHANNELS,
   type BiometricFrame,
   type IpcResult,
@@ -8,60 +9,33 @@ import {
   type SessionStartInfo,
 } from '../shared/contracts';
 import { readAudioAsset } from './audioAssetFiles';
+import { holdCameraFrameRate } from './cameraFrameRate';
 import { DiveStore } from './diveStore';
 import { SensorBridge } from './sensorBridge';
 
 let mainWindow: BrowserWindow | null = null;
+let framePort: MessagePortMain | null = null;
 let pushedFrames = 0;
 let emittedFrames = 0;
-let lastEmittedFrame: BiometricFrame | null = null;
-let pulseFrames = 0;
-let lastValidPulseBpm: number | null = null;
-let lastValidPulseConf = 0;
-let lastValidPpgLen = 0;
-let breathFrames = 0;
-let lastValidBreathBpm: number | null = null;
-let lastValidBreathConf = 0;
-let lastValidBreathTraceLen = 0;
-let minEar = Number.POSITIVE_INFINITY;
-let maxEar = Number.NEGATIVE_INFINITY;
-let talkingFrames = 0;
-let blinkingFrames = 0;
 let sessionStartedMs = 0;
-let lastLoggedOptical = '';
+let fpsWindowStartMs = 0;
+let fpsWindowFrames = 0;
 
 function resetTelemetrySummary(): void {
   pushedFrames = 0;
   emittedFrames = 0;
-  lastEmittedFrame = null;
-  pulseFrames = 0;
-  lastValidPulseBpm = null;
-  lastValidPulseConf = 0;
-  lastValidPpgLen = 0;
-  breathFrames = 0;
-  lastValidBreathBpm = null;
-  lastValidBreathConf = 0;
-  lastValidBreathTraceLen = 0;
-  minEar = Number.POSITIVE_INFINITY;
-  maxEar = Number.NEGATIVE_INFINITY;
-  talkingFrames = 0;
-  blinkingFrames = 0;
   sessionStartedMs = performance.now();
-  lastLoggedOptical = '';
+  fpsWindowStartMs = sessionStartedMs;
+  fpsWindowFrames = 0;
 }
 
 function logRedactedSummary(): void {
   if (sessionStartedMs === 0) return;
   const elapsedSec = Math.max(0.1, (performance.now() - sessionStartedMs) / 1000);
+  const pushFps = pushedFrames / elapsedSec;
   const hz = emittedFrames / elapsedSec;
-  const earRange = Number.isFinite(minEar) ? `${minEar.toFixed(3)}..${maxEar.toFixed(3)}` : 'none';
   console.log(
-    `[HULLBEAT SESSION SUMMARY] elapsed=${elapsedSec.toFixed(1)}s pushed=${pushedFrames} emitted=${emittedFrames} (${hz.toFixed(1)} Hz) `
-    + `pulse=${lastEmittedFrame?.pulseBpm ?? 'null'}(conf=${lastEmittedFrame?.pulseConf ?? 0},ppg=${lastEmittedFrame?.ppgTrace.length ?? 0}) `
-    + `breath=${lastEmittedFrame?.breathBpm ?? 'null'}(conf=${lastEmittedFrame?.breathConf ?? 0},trace=${lastEmittedFrame?.breathTrace.length ?? 0}) `
-    + `pulseFrames=${pulseFrames} lastValidPulseBpm=${lastValidPulseBpm ?? 'null'} lastValidPulseConf=${lastValidPulseConf} lastValidPpgLen=${lastValidPpgLen} `
-    + `breathFrames=${breathFrames} lastValidBreathBpm=${lastValidBreathBpm ?? 'null'} lastValidBreathConf=${lastValidBreathConf} lastValidBreathTraceLen=${lastValidBreathTraceLen} `
-    + `talking=${talkingFrames} blinking=${blinkingFrames} ear=${earRange} optical=${lastEmittedFrame?.opticalCode ?? '-'}:${lastEmittedFrame?.opticalHint || 'OK'}`,
+    `[HULLBEAT SESSION SUMMARY] elapsed=${elapsedSec.toFixed(1)}s pushed=${pushedFrames} (${pushFps.toFixed(1)} FPS) emitted=${emittedFrames} (${hz.toFixed(1)} Hz)`,
   );
   sessionStartedMs = 0;
 }
@@ -78,30 +52,6 @@ const sensorBridge = new SensorBridge({
   },
   onFrame: (frame: BiometricFrame) => {
     emittedFrames += 1;
-    lastEmittedFrame = frame;
-    if (frame.pulseBpm !== null) {
-      pulseFrames += 1;
-      lastValidPulseBpm = frame.pulseBpm;
-      lastValidPulseConf = frame.pulseConf;
-      lastValidPpgLen = frame.ppgTrace.length;
-    }
-    if (frame.breathBpm !== null) {
-      breathFrames += 1;
-      lastValidBreathBpm = frame.breathBpm;
-      lastValidBreathConf = frame.breathConf;
-      lastValidBreathTraceLen = frame.breathTrace.length;
-    }
-    if (frame.isTalking) talkingFrames += 1;
-    if (frame.isBlinking) blinkingFrames += 1;
-    if (frame.earScore !== null) {
-      minEar = Math.min(minEar, frame.earScore);
-      maxEar = Math.max(maxEar, frame.earScore);
-    }
-    const optKey = `${frame.opticalCode}:${frame.opticalHint || 'OK'}`;
-    if (optKey !== lastLoggedOptical) {
-      lastLoggedOptical = optKey;
-      console.log(`[HULLBEAT OPTICAL] ${optKey}`);
-    }
     sendToRenderer(IPC_CHANNELS.BIOMETRIC_FRAME, frame);
   },
   onError: (err: SensorErrorEvent) => {
@@ -110,6 +60,20 @@ const sensorBridge = new SensorBridge({
   },
 });
 
+function acceptFrame(rgba: ArrayBuffer | ArrayBufferView, width: number, height: number, tsUs: number): IpcResult<void> {
+  pushedFrames += 1;
+  fpsWindowFrames += 1;
+  const now = performance.now();
+  if (now - fpsWindowStartMs >= 5000) {
+    console.log(`[HULLBEAT CAPTURE] t=${((now - sessionStartedMs) / 1000).toFixed(0)}s fps=${(fpsWindowFrames * 1000 / (now - fpsWindowStartMs)).toFixed(1)}`);
+    fpsWindowStartMs = now;
+    fpsWindowFrames = 0;
+  }
+  const res = sensorBridge.pushFrame(rgba, width, height, tsUs);
+  if (!res.ok) console.error(`[HULLBEAT FRAME REJECTED] ${res.code}: ${res.message}`);
+  return res;
+}
+
 function registerIpcHandlers(): void {
   const diveStore = new DiveStore(path.join(app.getPath('userData'), 'dives'));
   const audioDirectory = process.env.HULLBEAT_DEV_URL
@@ -117,6 +81,24 @@ function registerIpcHandlers(): void {
     : path.join(__dirname, '..', '..', 'renderer', 'audio');
 
   ipcMain.handle(IPC_CHANNELS.READ_AUDIO_ASSET, (_event, asset: unknown) => readAudioAsset(audioDirectory, asset));
+
+  ipcMain.handle(IPC_CHANNELS.HOLD_CAMERA_FRAME_RATE, async (_event, label: unknown) => {
+    const held = await holdCameraFrameRate(label);
+    console.log(`[HULLBEAT CAMERA] slow webcam detected; frame-rate hold ${held ? 'applied' : 'unavailable'}`);
+    return held;
+  });
+
+  ipcMain.on(FRAME_PORT_CHANNEL, (event) => {
+    const port = event.ports[0];
+    if (!port) return;
+    framePort?.close();
+    framePort = port;
+    port.on('message', ({ data }) => {
+      // The camera warms up before SmartSpectra starts; those frames are acknowledged and dropped.
+      port.postMessage(sensorBridge.isActive ? acceptFrame(data?.rgba, data?.width, data?.height, data?.tsUs) : { ok: true });
+    });
+    port.start();
+  });
 
   ipcMain.handle(
     IPC_CHANNELS.START_SESSION,
@@ -146,8 +128,7 @@ function registerIpcHandlers(): void {
       h: number,
       tsUs: number,
     ): Promise<IpcResult<void>> => {
-      pushedFrames += 1;
-      return sensorBridge.pushFrame(rgbaBuf, w, h, tsUs);
+      return acceptFrame(rgbaBuf, w, h, tsUs);
     },
   );
 
@@ -204,9 +185,17 @@ function createMainWindow(): BrowserWindow {
     void win.loadFile(rendererIndex);
   }
 
+  win.on('close', () => {
+    framePort?.close();
+    framePort = null;
+    logRedactedSummary();
+    void sensorBridge.stopSession();
+  });
+
   win.on('closed', () => {
     mainWindow = null;
-    logRedactedSummary();
+    framePort?.close();
+    framePort = null;
     void sensorBridge.stopSession();
   });
 
@@ -226,9 +215,19 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('before-quit', () => {
-  logRedactedSummary();
-  void sensorBridge.stopSession();
+let quittingAfterStop = false;
+app.on('before-quit', (event) => {
+  if (quittingAfterStop) return;
+  framePort?.close();
+  framePort = null;
+  if (sensorBridge.isActive) {
+    event.preventDefault();
+    quittingAfterStop = true;
+    logRedactedSummary();
+    void sensorBridge.stopSession().finally(() => {
+      app.quit();
+    });
+  }
 });
 
 app.on('window-all-closed', () => {

@@ -7,6 +7,18 @@ import {
   type DiveInput, type DiveState,
 } from './stealthEngine';
 
+it.each([false, true])('only permits sustained Casual ramming with assistance=%s', assisted => {
+  const start = createDive(0, 1, 'casual');
+  const gate = start.listeningGates[0]!;
+  let dive = { ...start, player: { x: gate.x - 20, y: gate.apertureY, z: 0 } };
+  for (let t = 50; t <= 1500; t += 50) {
+    dive = stepDive(dive, input(t, { move: { x: 1, y: 0 }, assisted }));
+  }
+  expect(dive.listeningGates[0]!.unlocked).toBe(assisted);
+  expect(dive.hull).toBe(start.hull - Number(assisted));
+  expect(dive.unranked).toBe(assisted);
+});
+
 function sample(monoMs: number, overrides: Partial<NormalizedSample> = {}): NormalizedSample {
   return {
     monoMs,
@@ -209,10 +221,12 @@ describe('stealth engine', () => {
     const move = { x: 1, y: 0 };
     const cruise = stepDive(initial, input(1000, { move }));
     const flank = stepDive(initial, input(1000, { move, boost: true }));
-    expect(cruise).toMatchObject({ boosting: false, ringR: 30 });
+    expect(cruise.boosting).toBe(false);
+    expect(cruise.ringR).toBeCloseTo(30 + 0.55 * cruise.velocity.x, 1);
     expect(cruise.velocity.x).toBeCloseTo(68, 2);
     expect(cruise.player.x).toBeGreaterThan(60);
-    expect(flank).toMatchObject({ boosting: true, ringR: 68 });
+    expect(flank.boosting).toBe(true);
+    expect(flank.ringR).toBeCloseTo(30 + 38 + 0.55 * flank.velocity.x, 1);
     expect(flank.velocity.x).toBeCloseTo(68 * 1.62, 2);
     expect(flank.player.x).toBeGreaterThan(cruise.player.x * 1.5);
     expect(cruise.oxygen).toBeCloseTo(99.46);
@@ -497,7 +511,16 @@ describe('stealth engine', () => {
       const iris = state.listeningGates.find(gate => gate.x - x <= 54 && gate.x - x >= -23);
       const slope = iris ? 0 : 0.56549 * Math.cos(x * Math.PI / 500);
       const routeY = iris?.apertureY ?? centerY(x) + offset;
-      state = stepDive(state, input(t, { move: { x: 1, y: slope + (routeY - y) / 35 } }));
+      const gate = state.listeningGates.find((g) => g.id === state.activeGateId && !g.unlocked);
+      const wanted = gate?.bioLock.steps[gate.bioLock.index];
+      state = stepDive(state, input(t, {
+        move: { x: gate ? 0 : 1, y: slope + (routeY - y) / 35 },
+        eyesClosed: wanted === 'EYES' || state.dontLook.phase === 'PASS',
+        breathBpm: 13,
+        breathFresh: true,
+        breathTrace: [0, 0.2, 0.4, 0.6],
+        sensor: sample(t, { respiratoryLockPaused: wanted === 'VOICE', whisperStarted: wanted === 'VOICE' }),
+      }));
       sectors.add(state.sector);
     }
     expect([...sectors]).toEqual([1, 2, 3]);
@@ -616,4 +639,38 @@ describe('stealth engine', () => {
     expect(Math.abs(state.bankRad)).toBeGreaterThan(0.01);
   });
 
+
+  it('adds +60m blind noise after 3s of missing face and clears when face returns (B3)', () => {
+    let dive = createDive();
+    for (let t = 50; t <= 2950; t += 50) dive = stepDive(dive, input(t, { faceDetected: false }));
+    expect(dive.faceBlind).toBe(false);
+    expect(dive.ringR).toBeCloseTo(30, 1);
+    dive = stepDive(dive, input(3000, { faceDetected: false }));
+    expect(dive.faceBlind).toBe(true);
+    expect(dive.ringR).toBeCloseTo(90, 1);
+    dive = stepDive(dive, input(3050, { faceDetected: true }));
+    expect(dive.faceBlind).toBe(false);
+    expect(dive.ringR).toBeCloseTo(30, 1);
+  });
+
+  it('keeps a hunting Leviathan across sector boundaries instead of teleporting it (B9)', () => {
+    const boundary = 1000;
+    const predator = { ...spawnPredator(1), x: boundary - 40, y: 0, z: 0, state: 'HUNT' as const, target: { x: boundary + 20, y: 0 }, loudMs: 2000 };
+    const start = { ...createDive(), sector: 1 as const, player: { x: boundary - 1, y: 0, z: 0 }, predator };
+    const crossed = stepDive(start, input(100, { move: { x: 1, y: 0 } }));
+    expect(crossed.sector).toBe(2);
+    expect(crossed.predator.state).toBe('HUNT');
+    expect(crossed.predator.x).toBeLessThan(1100);
+  });
+
+  it('uses 3D distance for Leviathan contact and changes depth at 9 m/s while hunting (B10)', () => {
+    const predator = { ...spawnPredator(1), x: 500, y: 0, z: -12, state: 'HUNT' as const, target: { x: 500, y: 0 }, loudMs: 2000 };
+    const above = { ...createDive(), player: { x: 500, y: 0, z: 18 }, predator };
+    const spared = stepDive(above, input(50, { sensor: { ...sample(50), deltaBpm: 20 } }));
+    expect(spared.outcome).toBeNull();
+    expect(spared.predator.z).toBeCloseTo(-12 + 9 * 0.05, 3);
+    const sameDepth = { ...createDive(), player: { x: 500, y: 0, z: -10 }, predator };
+    const hit = stepDive(sameDepth, input(50));
+    expect(hit.outcome).toBe('HULL_BREACH');
+  });
 });

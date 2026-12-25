@@ -4,6 +4,7 @@ import type {
   ConsentConfig,
   DiveSessionLog,
   ExportDiveResult,
+  FRAME_PORT_CHANNEL,
   IPC_CHANNELS,
   IpcResult,
   PreloadAPI,
@@ -21,7 +22,19 @@ const CHANNELS = {
   LIST_LOCAL_LOG_COUNT: 'hullbeat:list-local-log-count',
   DELETE_ALL_LOCAL_LOGS: 'hullbeat:delete-all-local-logs',
   READ_AUDIO_ASSET: 'hullbeat:read-audio-asset',
+  HOLD_CAMERA_FRAME_RATE: 'hullbeat:hold-camera-frame-rate',
 } as const satisfies typeof IPC_CHANNELS;
+
+const FRAME_PORT: typeof FRAME_PORT_CHANNEL = 'hullbeat:frame-port';
+
+interface PageMessage { source: unknown; data: unknown; ports: NonNullable<Parameters<typeof ipcRenderer.postMessage>[2]> }
+declare const window: { addEventListener(type: 'message', listener: (event: PageMessage) => void): void };
+
+// Message ports cannot cross contextBridge, so the page posts them to this window.
+window.addEventListener('message', (event) => {
+  const port = event.ports[0];
+  if (event.source === window && event.data === FRAME_PORT && port) ipcRenderer.postMessage(FRAME_PORT, null, [port]);
+});
 
 const api: PreloadAPI = {
   startSession: (cfg: ConsentConfig): Promise<IpcResult<SessionStartInfo>> =>
@@ -69,6 +82,9 @@ const api: PreloadAPI = {
 
   deleteAllLocalLogs: (): Promise<IpcResult<number>> =>
     ipcRenderer.invoke(CHANNELS.DELETE_ALL_LOCAL_LOGS),
+
+  holdCameraFrameRate: (cameraLabel: string): Promise<boolean> =>
+    ipcRenderer.invoke(CHANNELS.HOLD_CAMERA_FRAME_RATE, cameraLabel),
 
   readAudioAsset: (asset): Promise<ArrayBuffer | null> =>
     ipcRenderer.invoke(CHANNELS.READ_AUDIO_ASSET, asset),

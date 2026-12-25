@@ -5,6 +5,16 @@ const idle = { x: 0, y: 0 };
 const forward = { x: 1, y: 0 };
 
 describe('FixtureDive', () => {
+  it('supports a held Space through an encounter and releases it on pause', () => {
+    const run = new FixtureDive(1, 1);
+    const view = run.tick(50, forward);
+    view.dive.dontLook = { ...view.dive.dontLook, phase: 'PASS', passDurationMs: 3000 };
+    run.setEyesHeld(true);
+    expect(run.tick(950, idle).dive.dontLook.progress).toBeGreaterThan(0.3);
+    run.paused = true;
+    run.paused = false;
+    expect(run.tick(250, idle).dive.dontLook.phase).toBe('STRIKE');
+  });
   it('animates an equalized preview without spending oxygen or advancing the dive until input', () => {
     const run = new FixtureDive();
     const before = run.tick(16, idle);

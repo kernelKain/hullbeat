@@ -16,6 +16,8 @@ import {
   sectorAt, sectorStart, type CanyonRoad,
 } from './canyonNetwork';
 import { CAMPAIGN_LEVELS, type LevelId } from './campaign';
+import { DEFAULT_DIFFICULTY, DIFFICULTIES, type DifficultyId } from './difficulty';
+import { createDontLookState, DONT_LOOK_COOLDOWN_MS, stepDontLook, triggerDontLook, type DontLookState } from './dontLook';
 import { blackoutView, blackoutZoneAt, diveHazards, type BlackoutView, type DiveHazards } from './diveHazards';
 import { centerY, spawnPredator, stepPredator, type Point, type Predator, type Sector } from './predatorAi';
 import type { NormalizedSample } from './sensorNormalizer';
@@ -39,6 +41,15 @@ export interface DiveInput {
   opticalHint: string;
   pingFired: boolean;
   eyeShutterFired?: boolean;
+  eyesClosed?: boolean;
+  eyeTracked?: boolean;
+  assistEyes?: boolean;
+  assistVoice?: boolean;
+  noisyPingFired?: boolean;
+  assisted?: boolean;
+  dontLookKeyHeld?: boolean;
+  triggerDontLookNow?: boolean;
+  faceDetected?: boolean;
   error?: SensorErrorEvent;
 }
 
@@ -76,6 +87,7 @@ export interface DiveState extends Pick<BiometricWorldState,
   status: 'ACTIVE_DIVE' | 'SENSOR_STALE' | 'SENSOR_ERROR' | 'DEBRIEF';
   outcome: DiveOutcome | null;
   levelId: LevelId | undefined;
+  difficulty: DifficultyId;
   lengthM: number;
   player: DivePosition;
   velocity: Point;
@@ -137,6 +149,12 @@ export interface DiveState extends Pick<BiometricWorldState,
   gateAlarmUntilMs: number;
   lastGateUnlockMs: number;
   lastCacheUnlockMs: number;
+  faceMissingMs: number;
+  faceBlind: boolean;
+  assisted: boolean;
+  unranked: boolean;
+  dontLook: DontLookState;
+  manualPingNoiseUntilMs: number;
   opticalHint: string;
   error: SensorErrorEvent | null;
 }
@@ -151,6 +169,8 @@ export const TORPEDO_SPEED = 260;
 export const MAX_TORPEDOES = 3;
 export const TORPEDO_COOLDOWN_MS = 1400;
 export const TORPEDO_NOISE_BONUS = 160;
+const MANUAL_PING_NOISE_BONUS = 160;
+const MANUAL_PING_NOISE_MS = 2_500;
 export const TORPEDO_NOISE_MS = 2500;
 export const MAX_FLARES = 2;
 export const FLARE_RECHARGE_MS = 14_000;
@@ -289,11 +309,13 @@ export function spawnCanyonPredator(sector: Sector, levelId?: LevelId): Predator
   return clampPredator(spawnPredator(sector, predatorHomeX(sector, levelId)), undefined, levelId);
 }
 
-export function createDive(nowMs = 0, levelId?: LevelId): DiveState {
-  const bio = createBiometricWorld(levelId);
+export function createDive(nowMs = 0, levelId?: LevelId, difficulty: DifficultyId = DEFAULT_DIFFICULTY): DiveState {
+  const spec = DIFFICULTIES[difficulty];
+  const bio = createBiometricWorld(levelId, difficulty);
   const hazards = diveHazards(levelId);
   return {
     levelId,
+    difficulty,
     lengthM: canyonLength(levelId),
     nowMs: Number.isFinite(nowMs) && nowMs >= 0 ? nowMs : 0,
     lastSampleMs: null,
@@ -314,12 +336,12 @@ export function createDive(nowMs = 0, levelId?: LevelId): DiveState {
     blackout: blackoutView(blackoutZoneAt(hazards, 0), false, false),
     floodlightsOn: true,
     oxygen: 100,
-    hull: MAX_HULL,
-    maxHull: MAX_HULL,
+    hull: spec.hull,
+    maxHull: spec.hull,
     hullFlashUntilMs: 0,
     ...createWorldFeatures(levelId),
     checkpoint: null,
-    checkpointRetries: 1,
+    checkpointRetries: spec.retries,
     lastCheckpointMs: 0,
     lastRespawnMs: 0,
     torpedoes: [],
@@ -365,13 +387,20 @@ export function createDive(nowMs = 0, levelId?: LevelId): DiveState {
     gateAlarmUntilMs: bio.gateAlarmUntilMs,
     lastGateUnlockMs: bio.lastGateUnlockMs,
     lastCacheUnlockMs: bio.lastCacheUnlockMs,
+    faceMissingMs: 0,
+    faceBlind: false,
+    assisted: false,
+    unranked: false,
+    dontLook: createDontLookState(),
+    manualPingNoiseUntilMs: 0,
     opticalHint: '',
     error: null,
   };
 }
 
 export function stepDive(state: DiveState, input: DiveInput): DiveState {
-  const { levelId, lengthM } = state;
+  const { levelId, difficulty, lengthM } = state;
+  const diffSpec = DIFFICULTIES[difficulty];
   if (state.status === 'DEBRIEF' || state.status === 'SENSOR_ERROR') return state;
   const { nowMs, move, sensor, error } = input;
   const { monoMs, deltaBpm } = sensor;
@@ -408,8 +437,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
   const load = Math.min(40, Math.max(0, deltaBpm ?? 0)) * 3 + Math.min(60, (breathStd ?? 0) * 40);
   const steering = move.x !== 0 || move.y !== 0;
   const boosting = Boolean(input.boost) && steering;
-  const baseRingNoWeapon = 30 + load + (cabinNoise ? 160 : 0) + (boosting ? 38 : 0);
-  const oxygenPerSecond = 0.54 + load * 0.004 + (cabinNoise ? 0.18 : 0) + (boosting ? 0.55 : 0);
+  const staticRingLoad = 30 + load + (cabinNoise ? 160 : 0) + (boosting ? 38 : 0);
+  const oxygenPerSecond = (0.54 + load * 0.004 + (cabinNoise ? 0.18 : 0) + (boosting ? 0.55 : 0)) * diffSpec.oxygenBurn;
   const targetSpeed = MOVE_PER_SECOND * (boosting ? BOOST_SPEED_MULTIPLIER : 1);
   const targetVx = steering ? (move.x / moveLength) * targetSpeed : 0;
   const targetVy = steering ? (move.y / moveLength) * targetSpeed : 0;
@@ -451,8 +480,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     torpedoes, torpedoAmmo, torpedoCooldownMs, torpedoNoiseUntilMs,
     flares, flareCharges, flareCooldownMs, explosions, leviathanStunMs,
     destroyedMineIds, minesDestroyed, leviathanHits,
-    lastSupplyMs, lastExplosionMs, lastTorpedoMs, lastFlareMs,
+    lastSupplyMs, lastExplosionMs, lastTorpedoMs, lastFlareMs, faceMissingMs, faceBlind, manualPingNoiseUntilMs,
   } = state;
+  const assisted = state.assisted || Boolean(input.assisted);
+  let unranked = state.unranked || assisted;
+  let dontLook = state.dontLook;
+  if (freshSample && input.noisyPingFired) manualPingNoiseUntilMs = Math.max(manualPingNoiseUntilMs, elapsedMs + MANUAL_PING_NOISE_MS);
 
   velocity = { x: velocity.x, y: velocity.y };
 
@@ -499,7 +532,8 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     lastFlareMs = elapsedMs;
   }
 
-  let ringR = baseRingNoWeapon + (elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0);
+  const initSpeed = Math.hypot(velocity.x, velocity.y);
+  let ringR = staticRingLoad + 0.55 * initSpeed + (faceBlind ? 60 : 0) + (elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0);
   let remainingMs = state.status === 'SENSOR_STALE' ? 0 : tickMs;
 
   do {
@@ -608,24 +642,54 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       breathTrace: input.breathTrace,
       sensorMode: sensor.sensorMode,
       talking: cabinNoise || speechDecoyFired,
+      eyesClosed: Boolean(input.eyesClosed),
+      assistEyes: Boolean(input.assistEyes),
+      assistVoice: Boolean(input.assistVoice),
       speechDecoyFired,
       manualDecoyFired,
       inBlackout: Boolean(blackoutZoneAt(state.hazards, player.x)),
       boosting,
-      noisy: elapsedMs < torpedoNoiseUntilMs || elapsedMs < bio.gateAlarmUntilMs
+      noisy: elapsedMs < torpedoNoiseUntilMs || elapsedMs < bio.gateAlarmUntilMs || elapsedMs < manualPingNoiseUntilMs
         || Boolean(input.pingFired || eyeShutterEdge || input.deployFlare || manualDecoyFired),
       eyeShutterFired: eyeShutterEdge,
+      allowRam: difficulty === 'casual' && Boolean(input.assisted),
+      pulseAlertBpm: DIFFICULTIES[difficulty].pulseAlertBpm,
+      levelId,
     });
     eyeShutterEdge = false;
     speechDecoyFired = false;
     manualDecoyFired = false;
+    if (bio.gateRamDamage) {
+      hull = Math.max(0, hull - 1);
+      lastExplosionMs = elapsedMs;
+      if (hull <= 0) {
+        if (checkpoint && checkpointRetries > 0) {
+          checkpointRetries -= 1;
+          hull = state.maxHull;
+          oxygen = Math.max(oxygen, checkpoint.oxygen);
+          player = { ...checkpoint.player };
+          velocity = { x: 0, y: 0 };
+          sector = sectorAt(player.x, levelId);
+          predator = spawnCanyonPredator(sector, levelId);
+          leviathanStunMs = 4500;
+        } else {
+          outcome = 'HULL_BREACH';
+          break;
+        }
+      }
+    }
     if (bio.cacheRewardGranted) {
       torpedoAmmo = Math.min(state.maxTorpedoes, torpedoAmmo + 1);
       flareCharges = Math.min(state.maxFlares, flareCharges + 1);
     }
 
+    faceMissingMs = input.faceDetected === false ? faceMissingMs + dtMs : 0;
+    faceBlind = faceMissingMs >= 3000;
+    const moveSpeed = Math.hypot(velocity.x, velocity.y);
+    const baseRingNoWeapon = staticRingLoad + 0.55 * moveSpeed + (faceBlind ? 60 : 0);
     const activeNoise = (elapsedMs < torpedoNoiseUntilMs ? TORPEDO_NOISE_BONUS : 0)
-      + (elapsedMs < bio.gateAlarmUntilMs ? GATE_ALARM_NOISE_BONUS : 0);
+      + (elapsedMs < bio.gateAlarmUntilMs ? GATE_ALARM_NOISE_BONUS : 0)
+      + (elapsedMs < manualPingNoiseUntilMs ? MANUAL_PING_NOISE_BONUS : 0);
     const deadSilent = bio.deadSilentActive && activeNoise === 0;
     floodlightsOn = !deadSilent;
     const baseRing = (baseRingNoWeapon + activeNoise) * bio.ringMultiplier;
@@ -633,10 +697,13 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
 
     const nextSector = sectorAt(player.x, levelId);
     const crossedBoundary = nextSector !== sector;
+    const keepPursuing = predator.state === 'HUNT' || predator.state === 'INVESTIGATE_ECHO';
     if (crossedBoundary) {
       sector = nextSector;
-      predator = spawnCanyonPredator(sector, levelId);
-      leviathanStunMs = 0;
+      if (!keepPursuing) {
+        predator = spawnCanyonPredator(sector, levelId);
+        leviathanStunMs = 0;
+      }
     }
 
     if (flares.length > 0) {
@@ -684,7 +751,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         }
         if (consumed) continue;
 
-        if (Math.hypot(nx - predator.x, ny - predator.y, torp.z) <= PREDATOR_RADIUS + 14) {
+        if (Math.hypot(nx - predator.x, ny - predator.y, torp.z - (predator.z ?? 0)) <= PREDATOR_RADIUS + 14) {
           const pushDx = predator.x - player.x;
           const pushDy = predator.y - player.y;
           const pushLen = Math.hypot(pushDx, pushDy) || 1;
@@ -733,7 +800,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
 
     const lastSearchlightContact = predator.searchlight?.contact;
     predator = clampPredator(stepPredator(predator, {
-      dtMs: crossedBoundary ? 0 : dtMs,
+      dtMs: crossedBoundary && !keepPursuing ? 0 : dtMs,
       elapsedMs,
       sector,
       player,
@@ -747,7 +814,9 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       playerLit: floodlightsOn,
       playerMoving: Math.hypot(velocity.x, velocity.y, verticalVelocity) > 2,
       homeX: predatorHomeX(sector, levelId),
-      speedMultiplier: levelId ? CAMPAIGN_LEVELS[levelId].predatorSpeed : 1,
+      speedMultiplier: (levelId ? CAMPAIGN_LEVELS[levelId].predatorSpeed : 1) * diffSpec.predatorSpeed,
+      hearingBonusM: diffSpec.hearingBonusM,
+      pulseAlertBpm: diffSpec.pulseAlertBpm,
     }), predator, levelId);
     if (predator.searchlight?.contact === 'EVADED' && lastSearchlightContact !== 'EVADED') {
       bio.signalImpacts = { ...bio.signalImpacts, BREATH: { kind: 'BREATH', effect: 'SEARCHLIGHT_EVADED', atMs: elapsedMs } };
@@ -776,9 +845,43 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
       hullFlashUntilMs = elapsedMs + 1200;
     }
 
+    if (dontLook.phase === 'IDLE' && (input.triggerDontLookNow || (
+      dontLook.triggeredCount < diffSpec.dontLookCount
+      && sector >= 2
+      && bio.activeGateId === null
+      && elapsedMs - dontLook.lastFinishedAtMs >= DONT_LOOK_COOLDOWN_MS
+      && Math.hypot(player.x - predator.x, player.y - predator.y) <= 320
+    ))) {
+      dontLook = triggerDontLook(dontLook, elapsedMs, difficulty);
+    }
+    if (dontLook.phase !== 'IDLE') {
+      if (input.dontLookKeyHeld && (dontLook.phase === 'WARN' || dontLook.phase === 'PASS')) {
+        unranked = true;
+      }
+      const dlRes = stepDontLook(dontLook, {
+        dtMs,
+        nowMs: elapsedMs,
+        eyesClosed: Boolean(input.eyesClosed || input.dontLookKeyHeld),
+        facePresent: input.dontLookKeyHeld ? true : input.faceDetected !== false && input.eyeTracked !== false,
+      });
+      dontLook = dlRes.state;
+      if (dlRes.justStruck) {
+        hull = Math.max(0, hull - 1);
+        hullFlashUntilMs = elapsedMs + 1200;
+        predator = {
+          ...predator,
+          state: 'HUNT',
+          target: { x: player.x, y: player.y },
+          z: player.z,
+          loudMs: 3000,
+          quietMs: 0,
+        };
+      }
+    }
+
     const passingBy = deadSilent && (predator.state === 'INVESTIGATE_ECHO' || predator.searchlight?.contact === 'EVADED');
     if (hull === 0 || !isInsideCanyon(player.x, player.y, PLAYER_RADIUS, levelId)
-        || (!passingBy && Math.hypot(player.x - predator.x, player.y - predator.y) <= CONTACT_DISTANCE)) {
+        || (!passingBy && Math.hypot(player.x - predator.x, player.y - predator.y, player.z - (predator.z ?? 0)) <= CONTACT_DISTANCE)) {
       if (checkpoint && checkpointRetries > 0) {
         ({ player, oxygen, hull, torpedoAmmo, flareCharges } = checkpoint);
         checkpointRetries -= 1;
@@ -796,7 +899,7 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
         flareCooldownMs = flareCharges < state.maxFlares ? FLARE_RECHARGE_MS : 0;
         bio = { ...bio, activeGateId: null, breathHoldArmed: false, flatBreathMs: 0, deadSilentActive: false,
           gateAlarmUntilMs: 0, deepEchoUntilMs: 0 };
-        ringR = Math.max(18, baseRingNoWeapon * bio.ringMultiplier);
+        ringR = Math.max(18, staticRingLoad * bio.ringMultiplier);
         break;
       }
       hull = 0;
@@ -819,9 +922,10 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     ? { ...newEcho, expiresMs: elapsedMs + ECHO_MS }
     : state.echo && elapsedMs < state.echo.expiresMs ? state.echo : null;
   const pingUntilMs = respawned ? 0
-    : freshSample && (input.pingFired || input.eyeShutterFired) ? elapsedMs + PING_MS : state.pingUntilMs;
+    : freshSample && (input.pingFired || input.eyeShutterFired || input.noisyPingFired) ? elapsedMs + PING_MS : state.pingUntilMs;
   return {
     levelId,
+    difficulty,
     lengthM,
     nowMs,
     lastSampleMs,
@@ -896,6 +1000,12 @@ export function stepDive(state: DiveState, input: DiveInput): DiveState {
     gateAlarmUntilMs: bio.gateAlarmUntilMs,
     lastGateUnlockMs: bio.lastGateUnlockMs,
     lastCacheUnlockMs: bio.lastCacheUnlockMs,
+    faceMissingMs,
+    faceBlind,
+    assisted,
+    unranked,
+    dontLook,
+    manualPingNoiseUntilMs,
     opticalHint,
     error: null,
   };

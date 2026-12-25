@@ -43,6 +43,17 @@ describe('consentHelpers', () => {
     expect(Object.values(guidance).join(' ')).not.toContain('untrusted detail');
   });
 
+  it('maps low frame rate SDK_RUNTIME_ERROR to actionable lighting/FPS guidance without echoing raw text', () => {
+    const guidance = describeSensorError(
+      'SDK_RUNTIME_ERROR',
+      'SmartSpectra stopped because the frame rate stayed too low to measure reliably.',
+    );
+    expect(guidance.title).toMatch(/frame rate/i);
+    expect(guidance.detail).toMatch(/25 FPS/i);
+    expect(guidance.action).toMatch(/front light/i);
+    expect(Object.values(guidance).join(' ')).not.toContain('measure reliably');
+  });
+
   it('preserves the specific browser preview guidance', () => {
     const message = 'Desktop Electron bridge unavailable in browser preview — launch via npm run dev or use Offline Fixture Console.';
     expect(describeSensorError('SDK_INIT_FAILED', message).detail).toBe(message);
@@ -67,5 +78,19 @@ describe('consentHelpers', () => {
     const timestamp = Date.parse(consent.consentedAtIso);
     expect(timestamp).toBeGreaterThanOrEqual(before);
     expect(timestamp).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("maps sustained low FPS, camera stream ended, and network runtime errors to specific guidance without echoing raw text", () => {
+    const lowFps = describeSensorError("SDK_RUNTIME_ERROR", "Sustained low FPS (18.2)");
+    expect(lowFps.title).toMatch(/frame rate/i);
+    expect(Object.values(lowFps).join(" ")).not.toContain("18.2");
+
+    const camEnded = describeSensorError("SDK_RUNTIME_ERROR", "Camera stream ended. /dev/video0 raw");
+    expect(camEnded.title).toMatch(/camera/i);
+    expect(Object.values(camEnded).join(" ")).not.toContain("raw");
+
+    const netErr = describeSensorError("SDK_RUNTIME_ERROR", "Network connection timeout api.presage");
+    expect(netErr.title).toMatch(/network|service/i);
+    expect(Object.values(netErr).join(" ")).not.toContain("api.presage");
   });
 });

@@ -17,15 +17,16 @@ function makeFrame(center: number, edge: number): Uint8ClampedArray {
   return rgba;
 }
 
-async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'continuous'], current = 'manual', hasVideoCallback = true) {
+async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'continuous'], current = 'manual', focusMode: string[] = []) {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const applyConstraints = vi.fn(async () => { throw new Error('unsupported'); });
   const track = {
-    getCapabilities: () => ({ exposureMode: modes }),
+    getCapabilities: () => ({ exposureMode: modes, focusMode }),
     getSettings: () => ({ exposureMode: current }),
     applyConstraints,
     stop: vi.fn(),
+    label: 'Webcam (0bda:5570)',
   };
-  let nextFrame: FrameRequestCallback = () => {};
   vi.stubGlobal('navigator', {
     mediaDevices: { getUserMedia: async () => ({ getVideoTracks: () => [track], getTracks: () => [track] }) },
   });
@@ -33,46 +34,39 @@ async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'contin
     createElement: () => ({ getContext: () => ({ drawImage: () => {}, getImageData: () => ({ data: pixels }) }) }),
   });
   vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 2 });
-  const scheduleRenderFrame = vi.fn((callback: FrameRequestCallback) => {
-    nextFrame = callback;
-    return 1;
-  });
-  const scheduleVideoFrame = vi.fn((callback: VideoFrameRequestCallback) => {
-    nextFrame = (time) => callback(time, {} as VideoFrameCallbackMetadata);
-    return 2;
-  });
-  const cancelVideoFrame = vi.fn();
+  const scheduleRenderFrame = vi.fn(() => 1);
   vi.stubGlobal('requestAnimationFrame', scheduleRenderFrame);
   vi.stubGlobal('cancelAnimationFrame', () => {});
 
   const onLowLightChange = vi.fn();
   const onLightStats = vi.fn();
   const onFrameBuffer = vi.fn(async (_rgba: ArrayBuffer) => {});
-  const options = {
-    videoEl: {
-      videoWidth: 16, videoHeight: 16, readyState: 2, play: async () => {},
-      ...(hasVideoCallback && { requestVideoFrameCallback: scheduleVideoFrame, cancelVideoFrameCallback: cancelVideoFrame }),
-    } as unknown as HTMLVideoElement,
+  const connectFramePort = vi.fn();
+  const onError = vi.fn();
+  const holdFrameRate = vi.fn(async (_label: string) => true);
+  const pump = await startCameraPump({
+    videoEl: { videoWidth: 16, videoHeight: 16, readyState: 2, play: async () => {} } as unknown as HTMLVideoElement,
     onFrameBuffer,
     onLowLightChange,
     onLightStats,
-    onError: vi.fn(),
-  };
-  const pump = await startCameraPump(options);
-  const advance = async (nowMs: number) => {
-    nextFrame(nowMs);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  };
+    holdFrameRate,
+    connectFramePort,
+    onError,
+  });
 
   return {
-    advance,
+    advanceBy: async (ms: number) => {
+      await vi.advanceTimersByTimeAsync(ms);
+    },
     applyConstraints,
-    cancelVideoFrame,
+    connectFramePort,
+    onError,
+    holdFrameRate,
     onFrameBuffer,
-    onLowLightChange,
     onLightStats,
+    onLowLightChange,
+    ready: pump.ready,
     scheduleRenderFrame,
-    scheduleVideoFrame,
     setPreset: pump.setPreset,
     setPixels: (rgba: Uint8ClampedArray) => { pixels = rgba; },
     stop: pump.stop,
@@ -80,77 +74,98 @@ async function setupCamera(pixels: Uint8ClampedArray, modes = ['manual', 'contin
   };
 }
 
-it('pushes decoded video frames without scheduling an animation frame and reports their cadence', async () => {
-  const { advance, cancelVideoFrame, onFrameBuffer, onLightStats, scheduleRenderFrame, scheduleVideoFrame, stop } =
+it('pushes at a steady drift-free 30 fps without scheduling animation frames and stops cleanly', async () => {
+  const { advanceBy, onFrameBuffer, onLightStats, scheduleRenderFrame, stop } =
     await setupCamera(makeFrame(120, 25));
   try {
-    expect(scheduleVideoFrame).toHaveBeenCalledOnce();
-    for (let frame = 0; frame <= 15; frame += 1) await advance(100 + frame * (1000 / 30));
-    expect(onFrameBuffer).toHaveBeenCalledTimes(16);
+    await advanceBy(1000);
+    expect(onFrameBuffer).toHaveBeenCalledTimes(30);
     expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({ pushFps: 30 }));
     expect(scheduleRenderFrame).not.toHaveBeenCalled();
   } finally {
     stop();
   }
-  expect(cancelVideoFrame).toHaveBeenCalledWith(2);
-  await advance(700);
-  expect(onFrameBuffer).toHaveBeenCalledTimes(16);
+  await advanceBy(300);
+  expect(onFrameBuffer).toHaveBeenCalledTimes(30);
 });
 
-it('uses a 33 ms interval without video callbacks and cancels it on stop', async () => {
-  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
-  const { onFrameBuffer, onLightStats, scheduleRenderFrame, stop } =
-    await setupCamera(makeFrame(120, 25), [], 'manual', false);
+it('sustains 30 fps over multi-second runs without phase-beating drops', async () => {
+  const { advanceBy, onFrameBuffer, onLightStats, stop } = await setupCamera(makeFrame(120, 25), [], 'manual');
   try {
-    await vi.advanceTimersByTimeAsync(32);
-    expect(onFrameBuffer).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(onFrameBuffer).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(33 * 16);
-    expect(onFrameBuffer).toHaveBeenCalledTimes(17);
+    await advanceBy(5000);
+    expect(onFrameBuffer).toHaveBeenCalledTimes(150);
     expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({ pushFps: 30 }));
-    expect(scheduleRenderFrame).not.toHaveBeenCalled();
   } finally {
     stop();
   }
-  await vi.advanceTimersByTimeAsync(100);
-  expect(onFrameBuffer).toHaveBeenCalledTimes(17);
+});
+
+it('retries getUserMedia without strict min frameRate when driver rejects OverconstrainedError', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const track = { getCapabilities: () => ({}), getSettings: () => ({}), applyConstraints: vi.fn(), stop: vi.fn() };
+  const getUserMedia = vi.fn()
+    .mockRejectedValueOnce(new DOMException('fps', 'OverconstrainedError'))
+    .mockResolvedValueOnce({ getVideoTracks: () => [track], getTracks: () => [track] });
+  vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
+  vi.stubGlobal('document', {
+    createElement: () => ({ getContext: () => ({ drawImage: () => {}, getImageData: () => ({ data: makeFrame(120, 25) }) }) }),
+  });
+  vi.stubGlobal('HTMLMediaElement', { HAVE_CURRENT_DATA: 2 });
+  const pump = await startCameraPump({
+    videoEl: { videoWidth: 16, videoHeight: 16, readyState: 2, play: async () => {} } as unknown as HTMLVideoElement,
+    onFrameBuffer: vi.fn(async () => {}),
+    onLowLightChange: vi.fn(),
+    onError: vi.fn(),
+  });
+  pump.stop();
+  expect(getUserMedia).toHaveBeenCalledTimes(2);
+  expect(getUserMedia.mock.calls[0]![0]).toMatchObject({ video: { frameRate: { ideal: 30, min: 25, max: 30 } } });
+  expect(getUserMedia.mock.calls[1]![0]).toMatchObject({ video: { frameRate: { ideal: 30 } } });
+});
+
+it('tunes supported optics at startup even in normal light', async () => {
+  const { advanceBy, applyConstraints, stop } = await setupCamera(makeFrame(125, 125), ['continuous'], 'manual', ['continuous']);
+  try {
+    await advanceBy(100);
+    expect(applyConstraints).toHaveBeenCalledWith({ advanced: [{ focusMode: 'continuous' }] });
+    expect(applyConstraints).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+  }
 });
 
 it('requests auto exposure once in low light and keeps pushing frames after rejection', async () => {
   let pixels = makeFrame(30, 210);
-  const { advance, applyConstraints, onFrameBuffer, onLowLightChange, setPixels, stop, track } =
+  const { advanceBy, applyConstraints, onFrameBuffer, onLowLightChange, setPixels, stop, track } =
     await setupCamera(pixels);
 
   try {
-    await advance(500);
+    await advanceBy(34);
     expect(onLowLightChange.mock.calls).toEqual([[true]]);
     expect(applyConstraints).toHaveBeenCalledWith({ advanced: [{ exposureMode: 'continuous' }] });
     expect(onFrameBuffer).toHaveBeenLastCalledWith(pixels.buffer, 16, 16, expect.any(Number));
 
     pixels = makeFrame(120, 25);
     setPixels(pixels);
-    await advance(550);
+    await advanceBy(66);
     expect(onLowLightChange.mock.calls).toEqual([[true]]);
-    expect(onFrameBuffer).toHaveBeenLastCalledWith(pixels.buffer, 16, 16, expect.any(Number));
 
     pixels = makeFrame(65, 210);
     setPixels(pixels);
-    await advance(1000);
+    await advanceBy(500);
     expect(onLowLightChange.mock.calls).toEqual([[true]]);
 
     pixels = makeFrame(120, 25);
     setPixels(pixels);
-    await advance(1500);
+    await advanceBy(500);
     expect(onLowLightChange.mock.calls).toEqual([[true], [false]]);
-    expect(onFrameBuffer).toHaveBeenLastCalledWith(expect.any(ArrayBuffer), 16, 16, expect.any(Number));
 
-    await advance(2000);
+    await advanceBy(500);
     expect(onLowLightChange).toHaveBeenCalledTimes(2);
 
     pixels = makeFrame(25, 210);
     setPixels(pixels);
-    await advance(2500);
+    await advanceBy(500);
     expect(onLowLightChange.mock.calls).toEqual([[true], [false], [true]]);
     expect(applyConstraints).toHaveBeenCalledTimes(1);
   } finally {
@@ -161,10 +176,9 @@ it('requests auto exposure once in low light and keeps pushing frames after reje
 
 it('reports backlighting, improves the SDK frame without altering the source, and honors raw mode', async () => {
   const pixels = makeFrame(36, 238);
-  const { advance, onFrameBuffer, onLightStats, setPreset, stop } = await setupCamera(pixels);
+  const { advanceBy, onFrameBuffer, onLightStats, setPreset, stop } = await setupCamera(pixels);
   try {
-    await advance(500);
-    for (let now = 1000; now <= 6000; now += 500) await advance(now);
+    await advanceBy(6000);
     expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({
       backlit: true, luma: 36, bgLuma: 238, statusLabel: 'BACKLIT · SHADOW LIFT ON',
     }));
@@ -176,7 +190,7 @@ it('reports backlighting, improves the SDK frame without altering the source, an
     expect(pixels[0]).toBe(238);
 
     setPreset('raw');
-    await advance(6500);
+    await advanceBy(600);
     expect(onFrameBuffer).toHaveBeenLastCalledWith(pixels.buffer, 16, 16, expect.any(Number));
     expect(onLightStats).toHaveBeenLastCalledWith(expect.objectContaining({
       gain: 1, statusLabel: 'BACKLIT · USE FRONT LIGHT',
@@ -192,13 +206,89 @@ it.each([
   { light: 25, modes: ['continuous'], current: 'continuous' },
 ])('does not request auto exposure for luma $light with $modes and $current exposure', async ({ light, modes, current }) => {
   const pixels = makeFrame(light, 25);
-  const { advance, applyConstraints, onFrameBuffer, stop } = await setupCamera(pixels, modes, current);
+  const { advanceBy, applyConstraints, onFrameBuffer, stop } = await setupCamera(pixels, modes, current);
 
   try {
-    await advance(500);
+    await advanceBy(34);
     expect(applyConstraints).not.toHaveBeenCalled();
     expect(onFrameBuffer).toHaveBeenLastCalledWith(pixels.buffer, 16, 16, expect.any(Number));
   } finally {
     stop();
   }
+});
+
+function stubWorker() {
+  const worker = { postMessage: vi.fn(), terminate: vi.fn(), onmessage: (_event: { data: unknown }) => {}, onerror: () => {} };
+  vi.stubGlobal('Worker', class { constructor() { return worker; } });
+  vi.stubGlobal('MediaStreamTrackProcessor', class { readable = new ReadableStream(); });
+  return { worker, send: (data: unknown) => worker.onmessage({ data }) };
+}
+
+it('leaves capture to the worker, relays its reports and terminates it on stop', async () => {
+  const { worker, send } = stubWorker();
+  const { advanceBy, connectFramePort, onFrameBuffer, onLightStats, onLowLightChange, ready, setPreset, stop } =
+    await setupCamera(makeFrame(0, 0));
+  expect(connectFramePort).toHaveBeenCalledOnce();
+  expect(worker.postMessage.mock.calls[0]![0]).toMatchObject({ type: 'start', preset: 'auto' });
+  send({ type: 'report', dim: true, stats: { pushFps: 30 } });
+  expect(onLightStats).toHaveBeenCalledWith({ pushFps: 30 });
+  expect(onLowLightChange).toHaveBeenCalledWith(true);
+  send({ type: 'rate', medianGapUs: 33_333 });
+  await expect(ready).resolves.toBe(true);
+  setPreset('raw');
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ type: 'preset', preset: 'raw' }, []);
+  await advanceBy(500);
+  expect(onFrameBuffer).not.toHaveBeenCalled();
+  stop();
+  expect(worker.terminate).toHaveBeenCalledOnce();
+});
+
+it('holds a slow webcam once and accepts it when the frame rate recovers', async () => {
+  const { send } = stubWorker();
+  const { advanceBy, holdFrameRate, ready, stop } = await setupCamera(makeFrame(0, 0));
+  send({ type: 'rate', medianGapUs: 50_000 });
+  await advanceBy(1);
+  send({ type: 'rate', medianGapUs: 50_000 });
+  send({ type: 'rate', medianGapUs: 33_333 });
+  await expect(ready).resolves.toBe(true);
+  expect(holdFrameRate.mock.calls).toEqual([['Webcam (0bda:5570)']]);
+  stop();
+});
+
+it.each([['the hold is unavailable', false], ['the hold does not help', true]])(
+  'reports a camera that stays below 25 fps when %s', async (_label, held) => {
+    const { send } = stubWorker();
+    const { advanceBy, holdFrameRate, ready, stop } = await setupCamera(makeFrame(0, 0));
+    holdFrameRate.mockResolvedValue(held);
+    for (let i = 0; i < 6; i += 1) {
+      send({ type: 'rate', medianGapUs: 50_000 });
+      await advanceBy(1);
+    }
+    await expect(ready).resolves.toBe(false);
+    stop();
+  });
+
+it('does not wait forever for a camera that sends no frames', async () => {
+  stubWorker();
+  const { advanceBy, ready, stop } = await setupCamera(makeFrame(0, 0));
+  await advanceBy(10_000);
+  await expect(ready).resolves.toBe(false);
+  stop();
+});
+
+it('falls back to canvas capture if the worker fails before sending a frame, but reports a later failure', async () => {
+  const early = stubWorker();
+  const first = await setupCamera(makeFrame(120, 25));
+  early.send({ type: 'failed', started: false, message: 'unsupported' });
+  await first.advanceBy(1000);
+  expect(first.onFrameBuffer.mock.calls.length).toBeGreaterThanOrEqual(29);
+  first.stop();
+
+  const late = stubWorker();
+  const second = await setupCamera(makeFrame(120, 25));
+  late.send({ type: 'failed', started: true, message: 'Camera stream ended.' });
+  await second.advanceBy(500);
+  expect(second.onError).toHaveBeenCalledWith('Camera stream ended.');
+  expect(second.onFrameBuffer).not.toHaveBeenCalled();
+  second.stop();
 });

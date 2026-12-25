@@ -1,39 +1,129 @@
 {
   "voice": {
-    "dive_start": "H B zero two, Valkyrie. Dive computer online. Hold a steady course.",
-    "sector_1": "Entering the Shelf. Follow the buoy line to the first junction.",
-    "sector_2": "Entering the Narrows. Watch your flank near the wrecks.",
-    "sector_3": "Hadal Gate ahead. Keep the beacon in sight.",
-    "gate_approach": "Bio-Lock Iris ahead. Align with the central aperture.",
-    "gate_unlocked": "Bio-Lock Iris open. Proceed through the aperture.",
-    "gate_alarm": "Gate bypass alarm. Expect a contact on your bearing.",
-    "silent_ballast": "Silent ballast locked. Acoustic field reduced.",
-    "dead_silent": "Dead Silent. Signature minimal. Oxygen draw increased.",
-    "deep_echo": "Deep echo active. Tracking the return.",
-    "voice_cache": "Resonance cache unlocked. Ordnance resupplied.",
-    "torpedo_away": "Tube cleared. Torpedo away.",
-    "flare_out": "Countermeasure away. Change heading.",
-    "predator_hunt": "Leviathan has our bearing. Reduce your signature.",
-    "hull_hit": "Hull impact. Check integrity.",
-    "oxygen_low": "Oxygen reserve low. Locate a supply vent or proceed to extraction.",
-    "extracted": "Extraction confirmed. Valkyrie recovered.",
-    "hull_breach": "Hull breach. Terminating dive."
+    "dive_start": "H B zero two, Valkyrie. Dive computer online. Hold a steady course through the trench.",
+    "sector_1": "Entering Sector One. Follow the buoy line toward the first junction.",
+    "sector_2": "Entering Sector Two. Narrow canyon walls ahead; watch your flank near the wrecks.",
+    "sector_3": "Hadal Gate ahead. Keep the extraction beacon in sight and watch your biometrics.",
+    "gate_approach": "Bio-Lock Iris ahead. Stop inside the aperture and match the biometric sequence.",
+    "gate_unlocked": "Bio-Lock Iris open. Proceed through the aperture before the pressure doors cycle.",
+    "gate_alarm": "Bio-Lock fault alarm. Acoustic signature spiking; expect a contact on your bearing.",
+    "bio_lock_eyes": "Bio-Lock requesting eye shutter. Hold both eyes closed until the iris confirms.",
+    "bio_lock_voice": "Bio-Lock requesting vocal resonance. Speak clearly toward the forward sensor.",
+    "bio_lock_steady": "Bio-Lock requesting steady breathing. Keep breathing naturally until the meter locks.",
+    "bio_lock_pulse": "Bio-Lock requesting calm pulse. Lower your heart rate toward baseline.",
+    "dont_look_warn": "Hull contact on the forward glass. Shut your eyes now — do not look at it.",
+    "dont_look_clear": "Contact moving past the viewport. Clear to open your eyes.",
+    "sensor_degraded": "Biometric camera feed degraded. Check lighting and keep your face centered.",
+    "silent_ballast": "Silent ballast locked. Acoustic field reduced while composure holds.",
+    "dead_silent": "Dead Silent engaged. Signature minimal, oxygen draw increased.",
+    "deep_echo": "Deep echo pulse active. Tracking long-range canyon returns.",
+    "voice_cache": "Resonance cache unlocked. Torpedo and countermeasure tubes resupplied.",
+    "torpedo_away": "Tube cleared. Acoustic decoy torpedo away.",
+    "flare_out": "Thermal countermeasure away. Change heading immediately.",
+    "predator_hunt": "Leviathan has our bearing. Cut throttle and reduce your biometric signature.",
+    "hull_hit": "Hull impact detected. Pressure plate lost — check structural integrity.",
+    "oxygen_low": "Oxygen reserve critical. Locate a thermal vent or push for extraction.",
+    "extracted": "Extraction confirmed. Valkyrie docking clamps engaged. Welcome back.",
+    "hull_breach": "Catastrophic hull breach. Terminating dive telemetry."
   },
   "sfx": {
-    "key_switch": { "seconds": 0.5, "prompt": "One short mechanical submarine toggle switch click, close, tactile and weighty. Clean dry decay." },
-    "key_steer": { "seconds": 0.5, "prompt": "Single tiny damped switch detent inside a metal submersible control grip. Soft click, no voices." },
-    "key_boost": { "seconds": 1, "prompt": "Heavy throttle lever clacks forward with a brief rising underwater motor surge. Fast decay." },
-    "sonar_ping": { "seconds": 1.6, "prompt": "Single clean active submarine sonar ping with two distant dark underwater reflections." },
-    "deep_echo_ping": { "seconds": 2.2, "prompt": "Low resonant underwater sonar blast with a clear attack and broad deep echo. No music." },
-    "torpedo_launch": { "seconds": 1.2, "prompt": "Heavy submarine tube door snap followed by a deep pressure thump and filtered underwater rush." },
-    "explosion": { "seconds": 1.5, "prompt": "Muffled underwater impact boom with a quick low pressure wave and gravelly metallic decay." },
-    "flare_hiss": { "seconds": 1, "prompt": "Short countermeasure ejector click into a bright fizz of underwater bubbles. No background." },
-    "leviathan_roar": { "seconds": 1.7, "prompt": "Fictional abyssal creature growl, distant to close, throaty bass and a sharp dissonant overtone." },
-    "crystal_unlock": { "seconds": 1.2, "prompt": "Resonant glass crystal trembles and cracks open with three soft ascending underwater chimes." }
+    "key_switch": {
+      "seconds": 0.5,
+      "prompt": "One short mechanical submarine toggle switch click, close, tactile and weighty. Clean dry decay."
+    },
+    "key_steer": {
+      "seconds": 0.5,
+      "prompt": "Single tiny damped switch detent inside a metal submersible control grip. Soft click, no voices."
+    },
+    "key_boost": {
+      "seconds": 1,
+      "prompt": "Heavy throttle lever clacks forward with a brief rising underwater motor surge. Fast decay."
+    },
+    "sonar_ping": {
+      "seconds": 1.6,
+      "prompt": "Single clean active submarine sonar ping with two distant dark underwater reflections."
+    },
+    "deep_echo_ping": {
+      "seconds": 2.2,
+      "prompt": "Low resonant underwater sonar blast with a clear attack and broad deep echo. No music."
+    },
+    "torpedo_launch": {
+      "seconds": 1.2,
+      "prompt": "Heavy submarine tube door snap followed by a deep pressure thump and filtered underwater rush."
+    },
+    "explosion": {
+      "seconds": 1.5,
+      "prompt": "Muffled underwater impact boom with a quick low pressure wave and gravelly metallic decay."
+    },
+    "flare_hiss": {
+      "seconds": 1,
+      "prompt": "Short countermeasure ejector click into a bright fizz of underwater bubbles. No background."
+    },
+    "leviathan_roar": {
+      "seconds": 2.8,
+      "prompt": "Massive abyssal sea creature roar underwater, resonant sub-bass growl with sharp metallic screech harmonics."
+    },
+    "leviathan_breath": {
+      "seconds": 3,
+      "prompt": "Slow wet colossal underwater exhale from an unseen deep-sea leviathan pressing against a submarine viewport."
+    },
+    "hull_groan": {
+      "seconds": 3,
+      "prompt": "Deep ocean pressure crushing a steel submarine hull, resonant metallic creak and eerie structural groan."
+    },
+    "lock_charge": {
+      "seconds": 1.6,
+      "prompt": "Sci-fi submarine biometric iris lock charging up, rising harmonic hum and hydraulic pressure tick."
+    },
+    "lock_open": {
+      "seconds": 1.8,
+      "prompt": "Heavy circular underwater bulkhead iris unlocking with hydraulic hiss and satisfying low mechanical chime."
+    },
+    "lock_fail": {
+      "seconds": 1.5,
+      "prompt": "Submarine bio-lock rejection buzzer, harsh metallic clank followed by a brief echoing warning klaxon."
+    },
+    "crystal_unlock": {
+      "seconds": 1.2,
+      "prompt": "Resonant glass crystal trembles and cracks open with three soft ascending underwater chimes."
+    }
   },
   "music": {
-    "ambient_deep": { "seconds": 16, "prompt": "Seamless atmospheric deep ocean stem. Quiet D Phrygian drone, low warm sub-bass and sparse distant whale tones. No turnarounds, vocals, or beats." },
-    "tension_pulse": { "seconds": 16, "prompt": "Seamless deep ocean tension stem. Isolated subdued D-centered pulse with sparse filtered percussive taps, soft transients. No melody, vocals, or starts and stops." },
-    "hunt_climax": { "seconds": 16, "prompt": "Seamless deep ocean chase stem. Isolated dark D-centered low tom heartbeat with muffled rumble and sparse pulses; no vocals or melody; restrained transients." }
+    "menu_theme": {
+      "seconds": 60,
+      "prompt": "Cinematic deep-sea submarine menu theme in D Dorian. Clear mid-range resonant sonar bells, warm cello harmonics, airy hydrophone texture, slow 72 BPM pulse. Audible on laptop speakers, no vocals."
+    },
+    "explore_l1": {
+      "seconds": 60,
+      "prompt": "Seamless underwater stealth exploration score in D Dorian, 78 BPM. Crisp upper-mid sonar plucks, muted brass swells, bubbling hydrophone ambience, subtle tension. Clear above 200 Hz, no vocals."
+    },
+    "explore_l2": {
+      "seconds": 60,
+      "prompt": "Seamless deep canyon stealth exploration score in C Phrygian, 86 BPM. Haunting metallic harp harmonics, tight string pulses, cavernous reverb, uneasy submarine atmosphere. Clear above 200 Hz, no vocals."
+    },
+    "explore_l3": {
+      "seconds": 60,
+      "prompt": "Seamless hadal trench horror exploration score in E Locrian, 92 BPM. Eerie bowed metal overtones, tense minimalist cello ostinato, abyssal dread, rich midrange presence. No vocals."
+    },
+    "hunt_l1": {
+      "seconds": 60,
+      "prompt": "Seamless underwater chase and hunt score in D Dorian, 118 BPM. Driving mid-range percussion, aggressive staccato strings, dissonant brass stabs, urgent submarine alarm pulse. Clear above 200 Hz, no vocals."
+    },
+    "hunt_l2": {
+      "seconds": 60,
+      "prompt": "Seamless intense deep-sea predator hunt score in C Phrygian, 126 BPM. Relentless taiko and metallic impacts, frantic tremolo strings, dark synth bass with upper harmonics. Clear above 200 Hz, no vocals."
+    },
+    "hunt_l3": {
+      "seconds": 60,
+      "prompt": "Seamless terrifying abyssal climax chase score in E Locrian, 134 BPM. Ferocious industrial percussion, screeching dissonant brass, pounding heartbeat rhythm, relentless terror. No vocals."
+    },
+    "dont_look_drone": {
+      "seconds": 60,
+      "prompt": "Unsettling psychological horror underwater drone for keeping eyes shut. High shimmering dissonant bowed glass, creeping pressure rumble, claustrophobic suspense, no drums, no vocals."
+    },
+    "extraction_theme": {
+      "seconds": 60,
+      "prompt": "Relieved yet haunting submarine extraction ascent theme in D Dorian. Rising warm string harmonics, clear sonar beacon chimes, hopeful resolving chords above 200 Hz. No vocals."
+    }
   }
 }

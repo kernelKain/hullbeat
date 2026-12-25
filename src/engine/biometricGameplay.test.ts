@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DIFFICULTY_IDS } from './difficulty';
 import {
   computeBreathPhase,
   computeComposureGrade,
@@ -14,6 +15,30 @@ const holdInput: BiometricStepInput = {
 };
 
 describe('biometricGameplay', () => {
+  it('cannot charge ballast on an expired chest trace', () => {
+    const world = stepBiometricGameplay(createBiometricWorld(), { ...holdInput, dtMs: 4000, breathFresh: false });
+    expect(world.silentBallastActive).toBe(false);
+    expect(world.oxygenRegenPerSec).toBe(0);
+  });
+
+  it('breaks a partial gesture when leaving the iris range', () => {
+    const base = createBiometricWorld(1);
+    const gate = base.listeningGates[0]!;
+    const voice = { ...holdInput, talking: true, dtMs: 350, player: { x: gate.x - 45, y: 0 } };
+    const partial = stepBiometricGameplay(base, voice);
+    const away = stepBiometricGameplay(partial, holdInput);
+    expect(stepBiometricGameplay(away, voice).listeningGates[0]!.bioLock.index).toBe(0);
+  });
+  it.each([1, 2, 3] as const)('requires gestures at every iris and both vitals on route %i above Casual', level => {
+    for (const difficulty of DIFFICULTY_IDS) {
+      const locks = createBiometricWorld(level, difficulty).listeningGates.map(g => g.bioLock.steps);
+      for (const steps of locks) {
+        expect(steps.some(s => s === 'EYES' || s === 'VOICE')).toBe(true);
+        expect(new Set(steps).size).toBe(steps.length);
+      }
+      if (difficulty !== 'casual') expect(new Set(locks.flat()).size).toBe(4);
+    }
+  });
   it('records pulse aggro when the threshold is crossed, without replaying on a held reading', () => {
     const input = { ...holdInput, nowMs: 50, deltaBpm: 12 };
     const world = stepBiometricGameplay(createBiometricWorld(), input);
@@ -21,15 +46,15 @@ describe('biometricGameplay', () => {
     expect(stepBiometricGameplay(world, { ...input, nowMs: 100 }).signalImpacts.PULSE).toBe(world.signalImpacts.PULSE);
   });
 
-  it('attributes iris sync to fresh calm breathing without crediting a degraded fallback', () => {
-    const world = createBiometricWorld();
-    const gate = world.listeningGates[0]!;
+  it('attributes iris sync to fresh calm breathing when gate asks for BREATH without crediting degraded fallback', () => {
+    const base = createBiometricWorld();
+    const gate = { ...base.listeningGates[0]!, engaged: true, bioLock: { ...base.listeningGates[0]!.bioLock, steps: ['BREATH' as const] } };
+    const world = { ...base, listeningGates: [gate, ...base.listeningGates.slice(1)] };
     const calm = { ...holdInput, nowMs: 50, player: { x: gate.x - 22, y: gate.apertureY },
       breathTrace: [0.1, 0.2, 0.1, 0.2], breathStd: 0.3 };
     expect(stepBiometricGameplay(world, calm).signalImpacts?.BREATH)
       .toEqual({ kind: 'BREATH', effect: 'IRIS_SYNC', atMs: 50 });
     const degraded = stepBiometricGameplay(world, { ...calm, breathFresh: false, sensorMode: 'PULSE_ACOUSTIC_DEGRADED' });
-    expect(degraded.listeningGates[0]!.syncProgress).toBeGreaterThan(0);
     expect(degraded.signalImpacts.BREATH).toBeUndefined();
   });
 
@@ -43,28 +68,30 @@ describe('biometricGameplay', () => {
     });
   });
 
-  it('defines a 40m Bio-Lock aperture and shows progress before unsealing on calm breathing', () => {
-    let world = createBiometricWorld();
-    const gate = world.listeningGates[0]!;
-    expect(gate).toMatchObject({ apertureRadius: 20, apertureY: expect.any(Number), apertureZ: 0 });
+  it('defines a 40m Bio-Lock aperture and opens only when the requested live signal is held', () => {
+    const base = createBiometricWorld();
+    const gate0 = { ...base.listeningGates[0]!, engaged: true, bioLock: { ...base.listeningGates[0]!.bioLock, steps: ['BREATH' as const] } };
+    let world = { ...base, listeningGates: [gate0, ...base.listeningGates.slice(1)] };
+    expect(gate0).toMatchObject({ apertureRadius: 20, apertureY: expect.any(Number), apertureZ: 0 });
     const breathing = {
-      ...holdInput, dtMs: 100, player: { x: gate.x - 35, y: gate.apertureY, z: gate.apertureZ },
+      ...holdInput, dtMs: 100, player: { x: gate0.x - 35, y: gate0.apertureY, z: gate0.apertureZ },
       breathTrace: [0.1, 0.2, 0.1, 0.2, 0.1, 0.2], deltaBpm: 12,
     };
-    for (let t = 100; t <= 1000; t += 100) world = stepBiometricGameplay(world, { ...breathing, nowMs: t });
-    expect(world.listeningGates[0]!.syncProgress).toBeCloseTo(0.4);
+    for (let t = 100; t <= 1500; t += 100) world = stepBiometricGameplay(world, { ...breathing, nowMs: t });
+    expect(world.listeningGates[0]!.syncProgress).toBeCloseTo(0.5, 1);
     expect(world.listeningGates[0]!.unlocked).toBe(false);
-    for (let t = 1100; t <= 2500; t += 100) world = stepBiometricGameplay(world, { ...breathing, nowMs: t });
+    for (let t = 1600; t <= 3000; t += 100) world = stepBiometricGameplay(world, { ...breathing, nowMs: t });
     expect(world.listeningGates[0]).toMatchObject({ syncProgress: 1, unlocked: true, alarmTriggered: false });
   });
 
-  it('silently opens an iris when a valid hold engages Dead Silent', () => {
-    const start = createBiometricWorld();
-    const gate = start.listeningGates[0]!;
+  it('never requires breath holding to open a Bio-Lock and does not auto-open on Dead Silent when EYES is requested', () => {
+    const base = createBiometricWorld();
+    const gate0 = { ...base.listeningGates[0]!, engaged: true, bioLock: { ...base.listeningGates[0]!.bioLock, steps: ['EYES' as const] } };
+    const start = { ...base, listeningGates: [gate0, ...base.listeningGates.slice(1)] };
     const world = stepBiometricGameplay({ ...start, breathHoldArmed: true, flatBreathMs: 2150 },
-      { ...holdInput, nowMs: 2200, player: { x: gate.x - 14, y: gate.apertureY, z: gate.apertureZ } });
+      { ...holdInput, nowMs: 2200, player: { x: gate0.x - 14, y: gate0.apertureY, z: gate0.apertureZ }, eyesClosed: false });
     expect(world.deadSilentActive).toBe(true);
-    expect(world.listeningGates[0]).toMatchObject({ syncProgress: 1, unlocked: true, alarmTriggered: false });
+    expect(world.listeningGates[0]!.unlocked).toBe(false);
   });
 
   it('arms on real chest motion, activates after 2.2s and caps each hold at 6.5s', () => {
@@ -122,22 +149,21 @@ describe('biometricGameplay', () => {
     expect(world.depthTrim).toBeGreaterThan(0);
   });
 
-  it('keeps the Bio-Lock Iris closed until a calm pulse or steady breath holds for 2.5s', () => {
-    let world = createBiometricWorld();
-    const gate = world.listeningGates[0]!;
-    // Approach with elevated pulse (+18 BPM) and ragged breathing -> stays locked
+  it('keeps the Bio-Lock Iris closed until the requested PULSE signal holds for 2.5s', () => {
+    const base = createBiometricWorld();
+    const gate0 = { ...base.listeningGates[0]!, engaged: true, bioLock: { ...base.listeningGates[0]!.bioLock, steps: ['PULSE' as const] } };
+    let world = { ...base, listeningGates: [gate0, ...base.listeningGates.slice(1)] };
     world = stepBiometricGameplay(world, {
-      dtMs: 500, nowMs: 1000, player: { x: gate.x - 45, y: 0 },
+      dtMs: 500, nowMs: 1000, player: { x: gate0.x - 45, y: 0 },
       deltaBpm: 18, breathBpm: 24, breathStd: 1.4, breathTrace: [0, 1, -1, 1],
       sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
     });
     expect(world.listeningGates[0]!.unlocked).toBe(false);
-    expect(world.activeGateId).toBe(gate.id);
+    expect(world.activeGateId).toBe(gate0.id);
 
-    // Calm down (deltaBpm=3, steady breath) for 2.6s -> unlocks silently
     for (let t = 1500; t <= 4200; t += 100) {
       world = stepBiometricGameplay(world, {
-        dtMs: 100, nowMs: t, player: { x: gate.x - 45, y: 0 },
+        dtMs: 100, nowMs: t, player: { x: gate0.x - 45, y: 0 },
         deltaBpm: 3, breathBpm: 12, breathStd: 0.25, breathTrace: [0.1, 0.2, 0.3, 0.4],
         sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
       });
@@ -146,20 +172,35 @@ describe('biometricGameplay', () => {
     expect(world.lastGateUnlockMs).toBeGreaterThan(0);
   });
 
-  it('allows emergency ram bypass on a locked gate after 1.2s at the cost of an acoustic alarm burst', () => {
-    let world = createBiometricWorld();
-    const gate = world.listeningGates[0]!;
-    for (let t = 0; t < 1400; t += 100) {
-      world = stepBiometricGameplay(world, {
+  it('allows ramming ONLY on Casual (with hull plate cost + alarm) and blocks ramming above Casual (AC-27)', () => {
+    let blocked = createBiometricWorld();
+    const gate = blocked.listeningGates[0]!;
+    for (let t = 0; t < 2000; t += 100) {
+      blocked = stepBiometricGameplay(blocked, {
         dtMs: 100, nowMs: t, player: { x: gate.x - 10, y: gate.apertureY },
-        pushingForward: true,
+        pushingForward: true, allowRam: false,
         deltaBpm: 18, breathBpm: 24, breathStd: 1.5, breathTrace: [0, 1, -1, 1],
         sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
       });
     }
-    expect(world.listeningGates[0]!.unlocked).toBe(true);
-    expect(world.listeningGates[0]!.alarmTriggered).toBe(true);
-    expect(world.gateAlarmUntilMs).toBeGreaterThan(1300);
+    expect(blocked.listeningGates[0]!.unlocked).toBe(false);
+
+    let casual = createBiometricWorld(undefined, 'casual');
+    const cgate = casual.listeningGates[0]!;
+    let ramDamaged = false;
+    for (let t = 0; t < 1400; t += 100) {
+      casual = stepBiometricGameplay(casual, {
+        dtMs: 100, nowMs: t, player: { x: cgate.x - 10, y: cgate.apertureY },
+        pushingForward: true, allowRam: true,
+        deltaBpm: 18, breathBpm: 24, breathStd: 1.5, breathTrace: [0, 1, -1, 1],
+        sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+      });
+      if (casual.gateRamDamage) ramDamaged = true;
+    }
+    expect(casual.listeningGates[0]!.unlocked).toBe(true);
+    expect(casual.listeningGates[0]!.alarmTriggered).toBe(true);
+    expect(ramDamaged).toBe(true);
+    expect(casual.gateAlarmUntilMs).toBeGreaterThan(1300);
   });
 
   it('unlocks Acoustic Resonance Cache ONLY when voice (face.talking) fires within range', () => {
@@ -193,5 +234,30 @@ describe('biometricGameplay', () => {
       sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: true,
     });
     expect(world.deepEchoUntilMs).toBe(7500);
+  });
+
+  it('gives no calm O2 bonus and no penalty when deltaBpm is null (B3)', () => {
+    let world = createBiometricWorld();
+    for (let t = 0; t < 4000; t += 100) {
+      world = stepBiometricGameplay(world, {
+        dtMs: 100, nowMs: t, player: { x: 200, y: 0 },
+        deltaBpm: null, breathBpm: 12, breathStd: 0.2, breathTrace: [0, 0.2, 0.4, 0.6],
+        sensorMode: 'FULL_TELEMETRY', talking: false, eyeShutterFired: false,
+      });
+    }
+    expect(world.oxygenRegenPerSec).toBe(0);
+    expect(world.ringMultiplier).toBe(0.65);
+
+    let degraded = createBiometricWorld();
+    for (let t = 0; t < 4000; t += 100) {
+      degraded = stepBiometricGameplay(degraded, {
+        dtMs: 100, nowMs: t, player: { x: 200, y: 0 },
+        deltaBpm: null, breathBpm: null, breathStd: null, breathTrace: [],
+        sensorMode: 'PULSE_ACOUSTIC_DEGRADED', talking: false, eyeShutterFired: false,
+      });
+    }
+    expect(degraded.calmSync).toBe(0);
+    expect(degraded.oxygenRegenPerSec).toBe(0);
+    expect(degraded.ringMultiplier).toBe(1);
   });
 });

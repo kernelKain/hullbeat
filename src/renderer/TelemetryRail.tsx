@@ -1,5 +1,6 @@
 import { AudioLines, Crosshair, Flame, Gauge, Move, Radar, Rocket, ScanFace, Shield, Signal, Wind } from 'lucide-react';
 import type { CSSProperties, PointerEvent } from 'react';
+import { CameraSignalReadout } from './CameraSignalReadout';
 import type { ConsoleFrame } from './fixtureDive';
 
 export type SteerKey = 'W' | 'A' | 'S' | 'D' | 'R' | 'C';
@@ -9,6 +10,9 @@ interface TelemetryRailProps {
   preview: boolean;
   use3D: boolean;
   controlsDisabled: boolean;
+  assistActive: boolean;
+  pushFps?: number | null;
+  pulseConf?: number | null;
   onPing: () => void;
   onWhisper: () => void;
   onTorpedo: () => void;
@@ -73,7 +77,7 @@ function AcousticDial({ view }: { view: ConsoleFrame }) {
 }
 
 export function TelemetryRail({
-  view, preview, use3D, controlsDisabled, onPing, onWhisper, onTorpedo, onFlare, onPreview, onCamera, onHold, onRelease, onTap,
+  view, preview, use3D, controlsDisabled, assistActive, pushFps, pulseConf, onPing, onWhisper, onTorpedo, onFlare, onPreview, onCamera, onHold, onRelease, onTap,
 }: TelemetryRailProps) {
   const { dive, frame, cooldownMs } = view;
   const lost = dive.status === 'SENSOR_STALE';
@@ -127,9 +131,11 @@ export function TelemetryRail({
           <span><Radar size={16} /> Sonar ping</span>
           <span>{cooldownMs > 0 && <small>{(cooldownMs / 1000).toFixed(1)}s</small>}<kbd>SPACE</kbd></span>
         </button>
-        <button type="button" className="hb-command" aria-label="Decoy whisper" disabled={controlsDisabled} onClick={onWhisper}>
+        {assistActive ? <button type="button" className="hb-command" aria-label="Decoy whisper" disabled={controlsDisabled} onClick={onWhisper}>
           <span><AudioLines size={16} /> Decoy whisper</span><kbd>F</kbd>
-        </button>
+        </button> : <div className="hb-rail-line hb-command">
+          <span><ScanFace size={16} /> Decoy</span><strong>Mouth words</strong>
+        </div>}
         <div className="hb-ordnance-row" aria-label="Torpedoes and countermeasure flares">
           <button type="button" className="hb-ordnance-btn" aria-label="Fire acoustic torpedo"
             disabled={controlsDisabled || dive.torpedoAmmo <= 0 || dive.torpedoCooldownMs > 0} onClick={onTorpedo}>

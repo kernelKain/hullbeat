@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SensorNormalizer } from '../engine/sensorNormalizer';
+import { adaptDecodedMetrics, createAdapterState } from '../main/metricsAdapter';
 import type { BiometricFrame } from '../shared/contracts';
 import { LiveDive } from './liveDive';
 
@@ -17,6 +18,62 @@ function frame(t: number, overrides: Partial<BiometricFrame> = {}): BiometricFra
 }
 
 describe('LiveDive', () => {
+  it('keeps a readable confirmation after reopening instead of counting a second ordinary blink', () => {
+    const run = new LiveDive();
+    for (let t = 0; t <= 1000; t += 40) {
+      run.pushFrame(frame(t, { earScore: t < 800 || t === 920 ? 0.12 : 0.30 }));
+      run.tick(40, idle);
+    }
+    expect(run.tick(0, idle)).toMatchObject({ eyeState: 'OPEN', lastEyeHoldMs: 800 });
+  });
+
+  it('gives eye-only tracking loss the same grace as face loss rather than an immediate strike', () => {
+    const run = new LiveDive();
+    run.pushFrame(frame(0));
+    const state = run.tick(0, idle).dive;
+    state.dontLook = { ...state.dontLook, phase: 'PASS' };
+    for (let t = 40; t <= 400; t += 40) {
+      run.pushFrame(frame(t, { earScore: null, eyeMs: null, faceDetected: true }));
+      run.tick(40, idle);
+    }
+    expect(run.tick(0, idle)).toMatchObject({ eyeState: 'LOST', dive: { dontLook: { phase: 'PASS', progress: 0 } } });
+  });
+  it('cannot use one cached pulse to complete a 2.5 second gate while face data continues', () => {
+    const adapter = createAdapterState();
+    const run = new LiveDive(1, new SensorNormalizer(70), null, 1);
+    run.pushFrame(adaptDecodedMetrics(adapter, { cardio: { pulseRate: [{ value: 70, confidence: 90, stable: true }] } }, 0));
+    const dive = run.tick(0, idle).dive;
+    const gate = dive.listeningGates[0]!;
+    dive.player = { x: gate.x - 25, y: gate.apertureY, z: 0 };
+    const advance = (t: number, pulse: boolean) => {
+      run.pushFrame(adaptDecodedMetrics(adapter, {
+        face: { talking: [{ detected: t <= 600 }] },
+        cardio: pulse ? { pulseRate: [{ value: 70, confidence: 90, stable: true }] } : undefined,
+      }, t));
+      return run.tick(50, idle).dive.listeningGates[0]!;
+    };
+    for (let t = 50; t < 3100; t += 50) advance(t, false);
+    expect(advance(3100, false).unlocked).toBe(false);
+    for (let t = 3150; t < 5800; t += 50) advance(t, true);
+    expect(advance(5800, true).unlocked).toBe(true);
+  });
+  it('rejects a cached mouth movement even while other metrics keep arriving', () => {
+    const dive = new LiveDive();
+    dive.pushFrame(frame(400, { isTalking: true, talkingMs: EPOCH, faceDetected: true }));
+    const state = dive.tick(25, idle).dive;
+    expect(state.respiratoryLockPaused).toBe(false);
+    expect(state.echo).toBeNull();
+  });
+  it('does not replay a single talking frame for an entire voice hold', () => {
+    const dive = new LiveDive();
+    dive.pushFrame(frame(0, { isTalking: true, faceDetected: true }));
+    expect(dive.tick(50, idle).dive.respiratoryLockPaused).toBe(true);
+    expect(dive.tick(500, idle).dive.respiratoryLockPaused).toBe(false);
+    dive.pushFrame(frame(560, { isTalking: true, faceDetected: false }));
+    expect(dive.tick(10, idle).dive.respiratoryLockPaused).toBe(false);
+    dive.pushFrame(frame(580, { isTalking: true, faceDetected: true }));
+    expect(dive.tick(10, idle).dive.respiratoryLockPaused).toBe(true);
+  });
   it('uses the warmed clock and pulse delta immediately without replaying the last equalization whisper', () => {
     const sensor = new SensorNormalizer();
     sensor.update(frame(0));
@@ -131,6 +188,21 @@ describe('LiveDive', () => {
     expect(dive.tick(0, idle).dive).toMatchObject({ status: 'ACTIVE_DIVE', deadSilentActive: false, deadSilentUses: 1 });
   });
 
+  it('accepts opticalCode 7 for under 1.5s when chest trace is fresh, then drops breathFresh (B6)', () => {
+    const sensor = new SensorNormalizer();
+    sensor.update(frame(0));
+    sensor.update(frame(12_000));
+    const warmed = sensor.update(frame(30_000));
+    const dive = new LiveDive(1, sensor, warmed);
+    dive.pushFrame(frame(30_050, { breathTraceMs: EPOCH + 30_050, breathTrace: [0, 0.1, 0.3, 0.4, 0.5, 0.6], opticalCode: 7 }));
+    dive.tick(50, idle);
+    expect(dive.tick(0, idle).dive.breathHoldArmed).toBe(true);
+    dive.pushFrame(frame(31_400, { breathTraceMs: EPOCH + 31_400, breathTrace: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5], opticalCode: 7 }));
+    expect(dive.tick(50, idle).dive.breathHoldArmed).toBe(true);
+    dive.pushFrame(frame(31_600, { breathTraceMs: EPOCH + 31_600, breathTrace: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5], opticalCode: 7 }));
+    expect(dive.tick(50, idle).dive.breathHoldArmed).toBe(false);
+  });
+
   it('pauses on a stale gap and resumes on a new frame without catching up time or oxygen', () => {
     const dive = new LiveDive();
     dive.pushFrame(frame(0));
@@ -171,13 +243,30 @@ describe('LiveDive', () => {
     expect(dive.tick(16, idle).dive).toMatchObject({ status: 'ACTIVE_DIVE', echo: null });
   });
 
-  it('deploys a keyboard decoy without reporting visual speech', () => {
+  it('ignores keyboard F in live mode and restores keyboard substitutes only in Assist mode (AC-27)', () => {
     const dive = new LiveDive();
     dive.pushFrame(frame(0));
     dive.tick(16, { x: 0, y: 0 });
     dive.whisper();
-    const after = dive.tick(16, { x: 0, y: 0 }).dive;
+    const ignored = dive.tick(16, { x: 0, y: 0 }).dive;
+    expect(ignored.echo).toBeNull();
+    expect(ignored.assisted).toBe(false);
+
+    // Live SPACE fires a 160m noisy ping and never fires eyeShutter
+    dive.ping();
+    const noisy = dive.tick(50, { x: 0, y: 0 }).dive;
+    expect(noisy.pingUntilMs).toBeGreaterThan(noisy.elapsedMs);
+    expect(noisy.ringR).toBeGreaterThanOrEqual(160);
+    expect(noisy.signalImpacts.SHUTTER).toBeUndefined();
+
+    // Assist mode restores F decoy and marks run ASSISTED
+    const assisted = new LiveDive(1, undefined, null, undefined, 'tryhard', null, true);
+    assisted.pushFrame(frame(0));
+    assisted.tick(16, { x: 0, y: 0 });
+    assisted.whisper();
+    const after = assisted.tick(16, { x: 0, y: 0 }).dive;
     expect(after.echo).not.toBeNull();
+    expect(after.assisted).toBe(true);
     expect(after.signalImpacts.SPEECH).toBeUndefined();
     expect(after.respiratoryLockPaused).toBe(false);
   });

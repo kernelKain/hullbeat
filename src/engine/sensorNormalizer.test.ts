@@ -25,6 +25,19 @@ function frame(monoMs: number, overrides: Partial<BiometricFrame> = {}): Biometr
 }
 
 describe('SensorNormalizer', () => {
+  it('requires new pulse measurements rather than repeated copies for calibration', () => {
+    const sensor = new SensorNormalizer();
+    sensor.update(frame(0, { pulseBpm: null }));
+    for (let ms = 7000; ms <= 12000; ms += 100) {
+      expect(sensor.update(frame(ms, { pulseMs: 7000 }))?.restingBpm).toBeNull();
+    }
+    expect(sensor.update(frame(12100, { pulseMs: 12100 }))?.restingBpm).toBe(70);
+  });
+  it('withholds pulse benefits below 40% even after calibration', () => {
+    const sensor = new SensorNormalizer(70);
+    expect(sensor.update(frame(0, { pulseConf: 39 }))?.deltaBpm).toBeNull();
+    expect(sensor.update(frame(50, { pulseConf: 40 }))?.deltaBpm).toBe(0);
+  });
   it('reuses resting pulse on a new dive but waits for fresh breathing confidence', () => {
     const sensor = new SensorNormalizer(68);
     expect(sensor.update(frame(100, { pulseBpm: null, breathBpm: null, breathConf: 0 }))).toMatchObject({
@@ -59,13 +72,14 @@ describe('SensorNormalizer', () => {
     ['nonfinite pulse', { pulseBpm: Number.NaN }],
     ['missing pulse', { pulseBpm: null }],
     ['zero pulse confidence', { pulseConf: 0 }],
+    ['low pulse confidence (39)', { pulseConf: 39 }],
     ['unclear optics', { opticalCode: 1 }],
     ['speech', { isTalking: true }],
   ];
 
   it.each(unsuitableBaseline)('does not lock a baseline using %s', (_label, overrides) => {
     const sensor = new SensorNormalizer();
-    sensor.update(frame(0));
+    sensor.update(frame(0, overrides));
     expect(sensor.update(frame(12_000, overrides))?.restingBpm).toBeNull();
     expect(sensor.update(frame(30_000, overrides))).toMatchObject({
       sensorMode: 'WARMING_UP',
@@ -73,9 +87,12 @@ describe('SensorNormalizer', () => {
       deltaBpm: null,
       breathPenaltyEnabled: false,
     });
-    expect(sensor.update(frame(30_001, { pulseBpm: 110, pulseConf: 1 }))).toMatchObject({
-      restingBpm: 110,
-      deltaBpm: 0,
+    expect(sensor.update(frame(30_001, { pulseBpm: 110, pulseConf: 39 }))?.restingBpm).toBeNull();
+    sensor.update(frame(31_000, { pulseBpm: 72, pulseConf: 40 }));
+    sensor.update(frame(33_500, { pulseBpm: 76, pulseConf: 50 }));
+    expect(sensor.update(frame(36_000, { pulseBpm: 110, pulseConf: 45 }))).toMatchObject({
+      restingBpm: 76,
+      deltaBpm: 34,
       sensorMode: 'FULL_TELEMETRY',
     });
   });
@@ -162,6 +179,15 @@ describe('SensorNormalizer', () => {
     sensor.update(frame(30_100));
     expect(sensor.update(frame(33_101))?.sensorMode).toBe('PULSE_ACOUSTIC_DEGRADED');
     expect(sensor.update(frame(36_101))?.sensorMode).toBe('FULL_TELEMETRY');
+  });
+
+  it('locks resting pulse as median of conf 40+ samples spanning at least 5 seconds (B4)', () => {
+    const sensor = new SensorNormalizer();
+    sensor.update(frame(0, { pulseBpm: null, pulseConf: 0 }));
+    sensor.update(frame(12_000, { pulseBpm: 62, pulseConf: 40 }));
+    sensor.update(frame(14_000, { pulseBpm: 80, pulseConf: 45 }));
+    expect(sensor.update(frame(16_999, { pulseBpm: 70, pulseConf: 50 }))?.restingBpm).toBeNull();
+    expect(sensor.update(frame(17_000, { pulseBpm: 74, pulseConf: 40 }))?.restingBpm).toBe(72);
   });
 
   it('pauses respiratory lock throughout 20 seconds of speech without retriggering across a gap', () => {

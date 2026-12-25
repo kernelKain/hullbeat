@@ -79,6 +79,7 @@ export interface SensorBridgeOptions {
   sdkFactory?: (opts: SmartSpectraOptions) => SdkLike;
   metricsDecoder?: (buf: Buffer) => RawDecodedMetrics;
   nowMs?: () => number;
+  epochUs?: () => number;
   onStatus?: (status: number) => void;
   onFrame: (frame: BiometricFrame) => void;
   onError: (err: SensorErrorEvent) => void;
@@ -152,6 +153,7 @@ export class SensorBridge {
   private readonly sdkFactory: (opts: SmartSpectraOptions) => SdkLike;
   private readonly metricsDecoder: (buf: Buffer) => RawDecodedMetrics;
   private readonly nowMs: () => number;
+  private readonly epochUs: () => number;
   private readonly onStatus?: (status: number) => void;
   private readonly onFrame: (frame: BiometricFrame) => void;
   private readonly onError: (err: SensorErrorEvent) => void;
@@ -165,6 +167,11 @@ export class SensorBridge {
   private hasReceivedFrame = false;
   private lastMetricMonoMs = 0;
   private lastSentTsUs = 0;
+  private tsShiftUs = 0;
+  private sessionReadyEpochUs = 0;
+  private acceptedAnyFrame = false;
+  private consecutiveSendFailures = 0;
+  private droppedFrames = 0;
   private staleNotified = false;
   private staleTimer: NodeJS.Timeout | null = null;
 
@@ -179,13 +186,14 @@ export class SensorBridge {
     this.metricsDecoder =
       options.metricsDecoder ?? ((buf) => decodeMetrics(buf) as unknown as RawDecodedMetrics);
     this.nowMs = options.nowMs ?? (() => Math.round(performance.now()));
+    this.epochUs = options.epochUs ?? (() => Date.now() * 1000);
     this.onStatus = options.onStatus;
     this.onFrame = options.onFrame;
     this.onError = options.onError;
   }
 
   get isActive(): boolean {
-    return this.state === 'starting' || this.state === 'running';
+    return this.state === 'running' && this.sdk !== null;
   }
 
   async startSession(cfg: unknown): Promise<IpcResult<SessionStartInfo>> {
@@ -223,6 +231,11 @@ export class SensorBridge {
     this.hasReceivedFrame = false;
     this.lastMetricMonoMs = this.startedMonoMs;
     this.lastSentTsUs = 0;
+    this.tsShiftUs = 0;
+    this.sessionReadyEpochUs = 0;
+    this.acceptedAnyFrame = false;
+    this.consecutiveSendFailures = 0;
+    this.droppedFrames = 0;
     this.staleNotified = false;
 
     const sessionId = crypto.randomUUID();
@@ -251,29 +264,28 @@ export class SensorBridge {
     this.sdk = sdk;
 
     sdk.on('processingStatus', (status: number) => {
+      if (this.sdk !== sdk) return;
       this.onStatus?.(status);
     });
 
     sdk.on('validationStatus', (code: number, _tsUs: number, hint: string) => {
-      if (this.state !== 'running' && this.state !== 'starting') return;
-      const monoMs = this.nowMs();
-      this.hasReceivedFrame = true;
-      this.lastMetricMonoMs = monoMs;
-      this.staleNotified = false;
+      if (this.sdk !== sdk) return;
       this.adapterState.opticalCode = code;
       this.adapterState.opticalHint = redactSecrets(hint ?? '', this.activeSecret);
-      this.onFrame(adaptDecodedMetrics(this.adapterState, null, monoMs));
+      // Give framing guidance before the first measurement, but never replay
+      // cached readings or reset the missing-metrics watchdog on status alone.
+      if (!this.hasReceivedFrame) this.onFrame(adaptDecodedMetrics(this.adapterState, null, this.nowMs()));
     });
 
     sdk.on('metrics', (buf: Buffer) => {
-      if (this.state !== 'running' && this.state !== 'starting') return;
+      if (this.sdk !== sdk) return;
       const monoMs = this.nowMs();
-      this.hasReceivedFrame = true;
-      this.lastMetricMonoMs = monoMs;
-      this.staleNotified = false;
       try {
         const decoded = this.metricsDecoder(buf);
         const frame = adaptDecodedMetrics(this.adapterState, decoded, monoMs);
+        this.hasReceivedFrame = true;
+        this.lastMetricMonoMs = monoMs;
+        this.staleNotified = false;
         this.onFrame(frame);
       } catch (err) {
         this.onError({
@@ -289,19 +301,23 @@ export class SensorBridge {
     });
 
     sdk.on('error', (code: SmartSpectraErrorCodeValue, message: string, retryable: boolean) => {
-      if (this.state === 'stopping' || this.state === 'idle') return;
+      if (this.sdk !== sdk) return;
       const mapped = mapSdkErrorCode(code);
-      const safeMessage = redactSecrets(message || 'SmartSpectra SDK error.', this.activeSecret);
+      const baseMessage = code === SmartSpectraErrorCode.kSustainedLowFrameRate
+        ? `Camera frame rate below 25 FPS (${message || 'sustained low frame rate'}).`
+        : (message || `SmartSpectra SDK error (code ${code}).`);
+      const safeMessage = redactSecrets(baseMessage, this.activeSecret);
       const monoMs = this.nowMs();
       const fatal = mapped === 'AUTH_FAILED' || mapped === 'QUOTA_EXCEEDED';
+      const recoverable = !fatal && Boolean(retryable);
 
       this.onError({
         code: mapped,
         message: safeMessage,
         monoMs,
-        recoverable: !fatal && Boolean(retryable),
+        recoverable,
       });
-      if (fatal) {
+      if (!recoverable) {
         void this.stopSession();
       }
     });
@@ -327,6 +343,7 @@ export class SensorBridge {
       return { ok: false, code: mapped, message: safeMessage };
     }
 
+    this.sessionReadyEpochUs = this.epochUs();
     this.state = 'running';
     this.startStaleWatchdog();
     return {
@@ -364,23 +381,55 @@ export class SensorBridge {
       };
     }
 
-    const monotonicTsUs =
-      Number.isFinite(tsUs) && tsUs > this.lastSentTsUs
-        ? Math.floor(tsUs)
-        : this.lastSentTsUs + 1;
-    this.lastSentTsUs = monotonicTsUs;
+    const isEpochUs = Number.isFinite(tsUs) && tsUs > 1_000_000_000_000_000;
+    if (!this.acceptedAnyFrame && isEpochUs) {
+      const nowEpoch = this.epochUs();
+      if (tsUs < this.sessionReadyEpochUs - 200_000 || nowEpoch - tsUs > 1_000_000) {
+        return { ok: true, data: undefined };
+      }
+    }
+
+    let adjustedTsUs = Number.isFinite(tsUs) ? Math.floor(tsUs) + this.tsShiftUs : this.lastSentTsUs + 1;
+    if (this.acceptedAnyFrame && adjustedTsUs - this.lastSentTsUs > 1_500_000) {
+      const gap = adjustedTsUs - this.lastSentTsUs;
+      this.tsShiftUs -= gap - 33_333;
+      adjustedTsUs = this.lastSentTsUs + 33_333;
+    }
+    const monotonicTsUs = adjustedTsUs > this.lastSentTsUs ? adjustedTsUs : this.lastSentTsUs + 1;
 
     try {
       this.sdk.sendFrame(Buffer.from(view.buffer, view.byteOffset, view.byteLength), w, h, w * 4, PixelFormat.kRGBA, monotonicTsUs);
+      this.lastSentTsUs = monotonicTsUs;
+      this.acceptedAnyFrame = true;
+      this.consecutiveSendFailures = 0;
       return { ok: true, data: undefined };
     } catch (err) {
+      const rawCode = typeof err === 'object' && err !== null && 'code' in err
+        ? Number((err as { code?: unknown }).code)
+        : null;
+      const isRetryable = typeof err === 'object' && err !== null && 'retryable' in err
+        ? Boolean((err as { retryable?: unknown }).retryable)
+        : false;
+      const transient = isRetryable
+        || rawCode === SmartSpectraErrorCode.kNonMonotonicTimestamp
+        || rawCode === SmartSpectraErrorCode.kTimestampGap
+        || rawCode === SmartSpectraErrorCode.kFrameConversionFailed;
+      const safeMessage = redactSecrets(
+        err instanceof Error ? err.message : 'sendFrame failed.',
+        this.activeSecret,
+      );
+      this.consecutiveSendFailures += 1;
+      if (transient && this.consecutiveSendFailures < 15) {
+        this.droppedFrames += 1;
+        if (this.droppedFrames === 1 || this.droppedFrames % 30 === 0) {
+          console.warn(`[HULLBEAT FRAME DROP] count=${this.droppedFrames} code=${rawCode ?? '-'}: ${safeMessage}`);
+        }
+        return { ok: true, data: undefined };
+      }
       return {
         ok: false,
         code: 'SDK_RUNTIME_ERROR',
-        message: redactSecrets(
-          err instanceof Error ? err.message : 'sendFrame failed.',
-          this.activeSecret,
-        ),
+        message: safeMessage,
       };
     }
   }

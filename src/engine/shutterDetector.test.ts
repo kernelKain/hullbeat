@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ShutterDetector } from './shutterDetector';
+import { calibrateEarThresholds, DEFAULT_EAR_THRESHOLDS, ShutterDetector } from './shutterDetector';
 
 function eyes(monoMs: number, earScore: number | null = 0.16, isBlinking: boolean | null = false) {
   return { monoMs, earScore, isBlinking };
 }
 
 describe('ShutterDetector', () => {
+  it('confirms an actual reopening on the next frame and never fires on a borderline release', () => {
+    const shutter = new ShutterDetector();
+    for (let t = 0; t < 500; t += 33) shutter.update(eyes(t));
+    expect(shutter.update(eyes(528, 0.29))?.fired).toBe(false);
+    expect(shutter.update(eyes(561, 0.29))).toMatchObject({ eyesClosed: false, fired: false });
+  });
   it('fires exactly at a continuous 500 ms EAR hold', () => {
     const shutter = new ShutterDetector();
     for (let monoMs = 0; monoMs < 500; monoMs += 100) {
@@ -17,6 +23,7 @@ describe('ShutterDetector', () => {
       state: 'PING_FIRED',
       fired: true,
       active: true,
+      eyesClosed: true,
       cooldownRemainingMs: 6_000,
     });
   });
@@ -144,6 +151,18 @@ describe('ShutterDetector', () => {
     expect(shutter.update(eyes(199, 0.26))).toBeNull();
     shutter.update(eyes(400));
     expect(shutter.update(eyes(500))?.fired).toBe(true);
+  });
+
+  it('calibrates per-player close/open thresholds from median open EAR clamped to 0.12-0.26 (B7)', () => {
+    expect(DEFAULT_EAR_THRESHOLDS).toEqual({ close: 0.19, open: 0.22 });
+    expect(calibrateEarThresholds([])).toBeNull();
+    expect(calibrateEarThresholds([0.28, 0.30, 0.32])).toEqual({ close: 0.204, open: 0.24 });
+    expect(calibrateEarThresholds([0.15, 0.15, 0.15])).toEqual({ close: 0.12, open: 0.12 });
+    expect(calibrateEarThresholds([0.42, 0.45, 0.44])).toEqual({ close: 0.26, open: 0.26 });
+    const calibrated = new ShutterDetector(calibrateEarThresholds([0.30, 0.30, 0.30]));
+    expect(calibrated.update(eyes(0, 0.20))?.state).toBe('SHUTTER_ARMED');
+    expect(calibrated.update(eyes(100, 0.23))?.state).toBe('SHUTTER_ARMED');
+    expect(calibrated.update(eyes(200, 0.25))?.state).toBe('EYES_OPEN');
   });
 
   it('never fires for 60 seconds of isolated synthetic blinks', () => {

@@ -27,6 +27,15 @@ const MILESTONES = [
   ['01 OPTICAL', 'OPTICAL'], ['02 PULSE LOCK', 'PULSE_LOCK'], ['03 CHEST BALLAST', 'CHEST_BALLAST'],
 ] as const;
 
+const EYE_GUIDE = {
+  MISSING: 'Center your face in even light',
+  OPEN: 'Look straight ahead with both eyes open',
+  CLOSE: 'Close both eyes for 1 second, then reopen',
+  REOPEN: 'Closure detected. Open your eyes',
+  READY: 'Eye control calibrated',
+  BLINK_ONLY: 'Blink sensor only. Face the camera for eye tracking',
+} as const;
+
 function clock(ms: number) {
   return `00:${String(Math.min(30, Math.floor(ms / 1000))).padStart(2, '0')}`;
 }
@@ -65,7 +74,7 @@ export function EqualizationScreen({
   const checks = [
     { label: 'Framing', Icon: ScanFace, ok: snapshot.framingOk },
     { label: 'Illumination', Icon: Sun, ok: snapshot.lightOk },
-    { label: 'Eye Tracking', Icon: Eye, ok: snapshot.eyeSignalSeen },
+    { label: 'Eye Closure', Icon: Eye, ok: snapshot.eyeCalibration === 'READY' },
     { label: 'Cabin Silence', Icon: VolumeX, ok: snapshot.silentOk },
   ];
 
@@ -94,7 +103,9 @@ export function EqualizationScreen({
               style={{ filter: previewCssFilter(cameraPreset, lightStats?.luma ?? (lowLight ? 50 : 110), lightStats?.backlit, lightStats?.gain) }}
               aria-label="Mirrored live camera preview" autoPlay muted playsInline />}
             <FrameGuide synthetic={synthetic} />
-            <span className="equalization-guide-label">HEAD &amp; UPPER-CHEST FRAMING GUIDE</span>
+            <span className="equalization-guide-label" role="status" data-ready={snapshot.eyeCalibration === 'READY'}>
+              {synthetic ? 'HEAD & UPPER-CHEST FRAMING GUIDE' : EYE_GUIDE[snapshot.eyeCalibration]}
+            </span>
             <div className="equalization-optical-chip" data-ok={snapshot.framingOk}>
               {snapshot.framingOk ? 'FRAMING LOCKED — OK' : snapshot.opticalHint || 'WAITING FOR OPTICAL LOCK'}
             </div>
@@ -115,7 +126,7 @@ export function EqualizationScreen({
               </select>
             </label>}
           </div>
-          <p className="equalization-caption">Center your face and upper chest in the guide. If the background is brighter than your face, try turning toward a light.</p>
+          <p className="equalization-caption">Keep your face and upper chest in view. Follow the eye prompt once. If skipped, the game estimates your threshold from open eyes.</p>
           {synthetic && onPreviewProfile && <label className="equalization-profile">Signal profile
             <select value={previewProfile} onChange={(event) => onPreviewProfile(event.currentTarget.value === 'obscured' ? 'obscured' : 'steady')}>
               <option value="steady">Steady</option><option value="obscured">Chest Obscured</option>
@@ -153,6 +164,7 @@ export function EqualizationScreen({
             {snapshot.progress < 1 ? 'Chest confidence <45% — will enter PULSE + ACOUSTIC MODE cleanly at 00:30 if it stays low.'
               : 'Chest confidence <45% — ready to enter in PULSE + ACOUSTIC MODE.'}
           </p>}
+          {snapshot.noPulseLockNotice && <p className="equalization-hint" role="status">{snapshot.noPulseLockNotice}</p>}
           {notice && <p className="equalization-hint" role="status">{notice}</p>}
           <div className="manifest-actions equalization-actions">
             <button className="manifest-begin" type="button" disabled={!snapshot.canLaunchEarly} onClick={onEnter}>

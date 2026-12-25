@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { completeCampaignLevel, createCampaignProgress, isLevelUnlocked } from '../engine/campaign';
+import { completeCampaignLevel, createCampaignProgress, getBestGrades } from '../engine/campaign';
 import { createApprovedConsent } from './consentHelpers';
-import { CAMPAIGN_STORAGE_KEY, canLaunchMission, loadCampaignProgress, resetCampaignProgress, saveCampaignProgress } from './levelSelect';
+import {
+  CAMPAIGN_STORAGE_KEY, canLaunchMission, LEGACY_CAMPAIGN_STORAGE_KEY,
+  loadCampaignProgress, resetCampaignProgress, saveCampaignProgress,
+} from './levelSelect';
 
 function memoryStorage() {
   const values = new Map<string, string>();
@@ -13,38 +16,56 @@ function memoryStorage() {
 }
 
 describe('mission selection', () => {
-  it('requires consent for live launch but keeps the same sequential locks in the fixture', () => {
+  it('does not save an explicitly unranked extraction even without an assist flag', () => {
     const progress = createCampaignProgress();
+    expect(completeCampaignLevel(progress, 1, {
+      outcome: 'EXTRACTED', silentRunningGrade: 'S', unranked: true,
+    })).toEqual(progress);
+  });
+  it('opens all missions and still requires consent for live launch', () => {
     const consent = createApprovedConsent(false);
-    expect(canLaunchMission(progress, 1, 'live', null)).toBe(false);
-    expect(canLaunchMission(progress, 1, 'live', consent)).toBe(true);
-    expect(canLaunchMission(progress, 1, 'fixture', null)).toBe(true);
-    expect(canLaunchMission(progress, 2, 'live', consent)).toBe(false);
-    expect(canLaunchMission(progress, 3, 'fixture', null)).toBe(false);
+    expect(canLaunchMission('live', null)).toBe(false);
+    expect(canLaunchMission('live', consent)).toBe(true);
+    expect(canLaunchMission('fixture', null)).toBe(true);
   });
 
-  it('restores grades and unlocks from storage and resets only campaign progression', () => {
+  it('saves and restores grades per level and difficulty under v2 and resets cleanly', () => {
     const storage = memoryStorage();
     storage.setItem('other-app-setting', 'kept');
-    const cleared = completeCampaignLevel(createCampaignProgress(), 1, {
-      outcome: 'EXTRACTED', silentRunningGrade: 'A', composure: { grade: 'B' },
-    });
-    saveCampaignProgress(storage, cleared);
+    const first = completeCampaignLevel(createCampaignProgress(), 3, {
+      outcome: 'EXTRACTED', silentRunningGrade: 'A', composure: { grade: 'S' },
+    }, 'touch_grass');
+    saveCampaignProgress(storage, first);
     const restored = loadCampaignProgress(storage);
-    expect(restored).toEqual(cleared);
-    expect(canLaunchMission(restored, 2, 'fixture', null)).toBe(true);
-    expect(canLaunchMission(restored, 3, 'fixture', null)).toBe(false);
+    expect(restored).toEqual(first);
+    expect(getBestGrades(restored, 3, 'touch_grass')).toEqual({ silentRunning: 'A', composure: 'S' });
     expect(resetCampaignProgress(storage)).toEqual(createCampaignProgress());
     expect(loadCampaignProgress(storage)).toEqual(createCampaignProgress());
     expect(storage.getItem('other-app-setting')).toBe('kept');
   });
 
-  it('recovers safely from missing, corrupt, and nonsequential stored progress', () => {
+  it('migrates v1 grades into tryhard while leaving v1 untouched in storage', () => {
     const storage = memoryStorage();
-    for (const value of [null, '{"version":99}', '{', '{"version":1,"completed":{"2":{"silentRunning":"S","composure":"A"}}}']) {
+    const legacy = JSON.stringify({
+      version: 1,
+      completed: { 1: { silentRunning: 'A', composure: 'B' }, 2: { silentRunning: 'S', composure: 'A' } },
+    });
+    storage.setItem(LEGACY_CAMPAIGN_STORAGE_KEY, legacy);
+    const migrated = loadCampaignProgress(storage);
+    expect(getBestGrades(migrated, 1, 'tryhard')).toEqual({ silentRunning: 'A', composure: 'B' });
+    expect(getBestGrades(migrated, 2, 'tryhard')).toEqual({ silentRunning: 'S', composure: 'A' });
+    expect(storage.getItem(LEGACY_CAMPAIGN_STORAGE_KEY)).toBe(legacy);
+    // Resetting clears v2 and does not re-import v1 or delete v1.
+    resetCampaignProgress(storage);
+    expect(loadCampaignProgress(storage)).toEqual(createCampaignProgress());
+    expect(storage.getItem(LEGACY_CAMPAIGN_STORAGE_KEY)).toBe(legacy);
+  });
+
+  it('recovers safely from missing or corrupt v2 storage', () => {
+    const storage = memoryStorage();
+    for (const value of [null, '{"version":99}', '{', '{"version":2,"completed":{"1":{"bogus":{"silentRunning":"S","composure":"A"}}}}']) {
       if (value !== null) storage.setItem(CAMPAIGN_STORAGE_KEY, value);
-      const progress = loadCampaignProgress(storage);
-      expect([1, 2, 3].map(id => isLevelUnlocked(progress, id as 1 | 2 | 3))).toEqual([true, false, false]);
+      expect(loadCampaignProgress(storage)).toEqual(createCampaignProgress());
     }
   });
 });

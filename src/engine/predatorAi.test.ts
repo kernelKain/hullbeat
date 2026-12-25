@@ -134,4 +134,13 @@ describe('predator AI', () => {
     const farStep = stepPredator(farPredator, { ...step, player: { x: 560, y: 60 }, ringR: 120 });
     expect(nearStep.x - nearPredator.x).toBeGreaterThan((farStep.x - farPredator.x) * 1.15);
   });
+
+  it('uses a 60 m hearing threshold so 67 m cruise is heard and 44 m calm cruise is unheard (B8)', () => {
+    const p = spawnPredator(1);
+    const near = { ...step, player: { x: p.x + 62, y: p.y } };
+    expect(stepPredator(p, { ...near, ringR: 44 }).state).toBe('PATROL');
+    expect(stepPredator(p, { ...near, ringR: 59.9 }).state).toBe('PATROL');
+    expect(stepPredator(p, { ...near, ringR: 60 }).state).toBe('INVESTIGATE_ECHO');
+    expect(stepPredator(p, { ...near, ringR: 67 }).state).toBe('INVESTIGATE_ECHO');
+  });
 });

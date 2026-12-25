@@ -60,11 +60,35 @@ const GUIDANCE: Record<SensorErrorCode, SensorErrorGuidance> = {
   },
 };
 
+const LOW_FPS_GUIDANCE: SensorErrorGuidance = {
+  title: 'Camera frame rate too low',
+  detail: 'SmartSpectra stopped because camera capture fell below 25 FPS.',
+  action: 'Add brighter front light so your webcam does not slow its shutter below 25 FPS, close other video apps, and retry.',
+};
+
+const CAMERA_ENDED_GUIDANCE: SensorErrorGuidance = {
+  title: 'Camera stream ended',
+  detail: 'The webcam stopped sending video frames during the dive.',
+  action: 'Check your camera cable or close other apps using the webcam, then retry.',
+};
+
+const NETWORK_GUIDANCE: SensorErrorGuidance = {
+  title: 'Sensor service unreachable',
+  detail: 'SmartSpectra could not maintain its connection to the processing service.',
+  action: 'Check your internet connection and firewall settings, then retry or use the Offline Fixture Console.',
+};
+
 export function describeSensorError(code: SensorErrorCode, fallbackMessage?: string): SensorErrorGuidance {
   const guidance = GUIDANCE[code];
-  return code === 'SDK_INIT_FAILED' && fallbackMessage === BROWSER_BRIDGE_UNAVAILABLE
-    ? { ...guidance, detail: BROWSER_BRIDGE_UNAVAILABLE }
-    : guidance;
+  if (code === 'SDK_INIT_FAILED' && fallbackMessage === BROWSER_BRIDGE_UNAVAILABLE) {
+    return { ...guidance, detail: BROWSER_BRIDGE_UNAVAILABLE };
+  }
+  if (code === 'SDK_RUNTIME_ERROR' && typeof fallbackMessage === 'string') {
+    if (/frame\s*rate|below\s*25\s*fps|sustained\s*low/i.test(fallbackMessage)) return LOW_FPS_GUIDANCE;
+    if (/camera\s*stream\s*ended|device\s*disconnected|track\s*ended/i.test(fallbackMessage)) return CAMERA_ENDED_GUIDANCE;
+    if (/network|timeout|connect|server|unavailable|econn|enotfound/i.test(fallbackMessage)) return NETWORK_GUIDANCE;
+  }
+  return guidance;
 }
 
 export function createApprovedConsent(enableTelemetry = false, nowIso?: string): ConsentConfig {

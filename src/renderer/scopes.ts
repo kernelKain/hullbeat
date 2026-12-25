@@ -29,7 +29,7 @@ export function drawScope(
   ctx.textAlign = 'right';
   ctx.fillText('NOW', w - 6, h - 5);
 
-  if (trace.length < 2) {
+  if (!trace || trace.length < 2) {
     ctx.restore();
     return;
   }

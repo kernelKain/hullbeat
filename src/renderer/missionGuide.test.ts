@@ -36,9 +36,9 @@ describe('MissionGuideTracker', () => {
 
   it.each([
     [true, 'Close eyes 0.5s or press SPACE to fire a 3D sonar shockwave & reveal mines.',
-      'Whisper aloud to drop an amber Decoy Echo & lure the Leviathan away.'],
+      'Mouth a word on camera to drop a Decoy Echo. No microphone needed.'],
     [false, 'Press SPACE to fire a 3D sonar shockwave & reveal hidden mines & predator.',
-      'Press F (or whisper live) to drop an amber Decoy Echo & lure the Leviathan.'],
+      'Press F to simulate visual speech and drop a Decoy Echo.'],
   ] as const)('describes the correct sonar and decoy inputs for live=%s', (live, ping, whisper) => {
     const tracker = new MissionGuideTracker();
     const dive = { ...createDive(), player: { x: 50, y: 0, z: 0 } };

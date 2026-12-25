@@ -64,7 +64,8 @@
   font: 700 clamp(8px, 1.25vw, 11px)/1.3 var(--font-mono);
   letter-spacing: 0.08em;
 }
-.equalization-guide-label { top: 9px; left: 9px; }
+.equalization-guide-label { top: 9px; left: 9px; color: #ffda94; font-size: clamp(11px, 1.1vw, 14px); }
+.equalization-guide-label[data-ready="true"] { color: #b8ffd8; }
 .equalization-optical-chip { bottom: 9px; right: 9px; color: #ffdc9c; overflow-wrap: anywhere; }
 .equalization-optical-chip[data-ok="true"] { color: #b8ffd8; }
 .equalization-optics .equalization-caption { padding: 8px 11px; }

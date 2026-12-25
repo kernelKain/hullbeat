@@ -7,23 +7,28 @@ import { parseEnv } from 'node:util';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(path.join(root, 'src/shared/audioManifest.json'), 'utf8'));
 const audioRoot = path.join(root, 'public/audio');
-const limit = { voice: 1_800_000, sfx: 1_500_000, music: 3_000_000 };
-const totalLimit = 6_000_000;
+const limit = { voice: 2_500_000, sfx: 2_500_000, music: 13_000_000 };
+const totalLimit = 18_000_000;
 const host = 'https://api.elevenlabs.io/v1';
 const format = 'mp3_44100_128';
 const stockVoice = 'onwK4e9ZLuTAKqWW03F9';
+const MUSIC_CREDITS_PER_MIN = 900;
 const jobs = Object.entries(manifest).flatMap(([group, items]) => Object.entries(items)
   .map(([id, spec]) => ({ group, id, spec })));
+
 const voiceChars = Object.values(manifest.voice).reduce((count, text) => count + Array.from(text).length, 0);
-const estimatedCredits = voiceChars + jobs.filter(({ group }) => group !== 'voice')
-  .reduce((count, { spec }) => count + Math.max(100, Math.ceil(spec.seconds * 40)), 0);
+const sfxCredits = Object.values(manifest.sfx).reduce((count, spec) => count + Math.max(100, Math.ceil(spec.seconds * 40)), 0);
+const musicSeconds = Object.values(manifest.music).reduce((count, spec) => count + spec.seconds, 0);
+const musicCredits = Object.values(manifest.music).reduce((count, spec) => count + Math.ceil((spec.seconds / 60) * MUSIC_CREDITS_PER_MIN), 0);
+const estimatedCredits = voiceChars + sfxCredits + musicCredits;
 const args = process.argv.slice(2);
 
 function report() {
-  console.log(`${Object.keys(manifest.voice).length} voice lines · ${voiceChars} characters`);
-  console.log(`${Object.keys(manifest.sfx).length} sound effects · ${Object.keys(manifest.music).length} music stems`);
-  console.log(`${estimatedCredits} estimated credits (planning assumptions: 1/character, max of 100/request or 40/second for effects and loops).`);
-  console.log(`Estimate only; verify current pricing and plan access before approving. To acknowledge this estimate: --generate --approve-estimate=${estimatedCredits}`);
+  console.log(`${Object.keys(manifest.voice).length} voice lines · ${voiceChars} characters (~${voiceChars} credits)`);
+  console.log(`${Object.keys(manifest.sfx).length} sound effects (~${sfxCredits} credits)`);
+  console.log(`${Object.keys(manifest.music).length} music tracks · ${musicSeconds}s total (~${musicCredits} credits @ ${MUSIC_CREDITS_PER_MIN}/min via POST /v1/music, force_instrumental: true)`);
+  console.log(`Estimated total: ${estimatedCredits} / 30,000 Starter credits.`);
+  console.log(`Estimate only; verify current ElevenLabs pricing and plan access before approving. To acknowledge this estimate: --generate --approve-estimate=${estimatedCredits}`);
 }
 
 async function readMp3(response, maxBytes) {
@@ -65,15 +70,21 @@ async function generate() {
     let total = 0;
     const sizes = { voice: 0, sfx: 0, music: 0 };
     for (const { group, id, spec } of jobs) {
-      const endpoint = group === 'voice' ? `text-to-speech/${voice}` : 'sound-generation';
+      const endpoint = group === 'voice'
+        ? `text-to-speech/${voice}`
+        : group === 'music'
+          ? 'music'
+          : 'sound-generation';
       const body = group === 'voice'
         ? { text: spec, model_id: 'eleven_multilingual_v2', voice_settings: { stability: 0.76, similarity_boost: 0.75 } }
-        : { text: spec.prompt, duration_seconds: spec.seconds, prompt_influence: 0.4, loop: group === 'music' };
+        : group === 'music'
+          ? { prompt: spec.prompt, music_length_ms: Math.round(spec.seconds * 1000), force_instrumental: true }
+          : { text: spec.prompt, duration_seconds: spec.seconds, prompt_influence: 0.4, loop: false };
       let response;
       try {
         response = await fetch(`${host}/${endpoint}?output_format=${format}`, {
           method: 'POST', headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
-          body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(120_000),
+          body: JSON.stringify(body), redirect: 'error', signal: AbortSignal.timeout(180_000),
         });
       } catch {
         throw Error(`Request failed for ${group}/${id}; no retry attempted`);

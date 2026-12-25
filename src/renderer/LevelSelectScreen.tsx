@@ -1,19 +1,27 @@
-import { ArrowLeft, ArrowRight, Check, ChevronRight, Crosshair, LockKeyhole, Radar, RotateCcw, Video } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, ChevronRight, Crosshair, Radar, RotateCcw, Video } from 'lucide-react';
 import { useState } from 'react';
-import { CAMPAIGN_LEVELS, isLevelUnlocked, LEVEL_IDS, type CampaignLevel, type CampaignProgress, type LevelId } from '../engine/campaign';
+import {
+  CAMPAIGN_LEVELS, countClearedLevels, getBestGrades, LEVEL_IDS,
+  type CampaignLevel, type CampaignProgress, type LevelId,
+} from '../engine/campaign';
+import { DIFFICULTIES, DIFFICULTY_IDS, type DifficultyId } from '../engine/difficulty';
 import type { SensorErrorEvent } from '../shared/contracts';
 import { describeSensorError } from './consentHelpers';
-import type { MissionMode } from './levelSelect';
+import { hasAnySavedGrades, type MissionMode } from './levelSelect';
 import './levelSelect.css';
 
 interface LevelSelectScreenProps {
   progress: CampaignProgress;
+  difficulty: DifficultyId;
+  assistMode?: boolean;
+  onAssistModeChange?: (enabled: boolean) => void;
   liveApproved: boolean;
   starting: boolean;
   fastLaunch: boolean;
   recommendedLevel?: LevelId | null;
   sensorError: Pick<SensorErrorEvent, 'code' | 'message'> | null;
-  onLaunch: (id: LevelId, mode: MissionMode) => void;
+  onDifficultyChange: (difficulty: DifficultyId) => void;
+  onLaunch: (id: LevelId, mode: MissionMode, difficulty: DifficultyId) => void;
   onBack: () => void;
   onReset: () => void;
 }
@@ -42,11 +50,14 @@ function MissionPlot({ level }: { level: CampaignLevel }) {
 }
 
 export function LevelSelectScreen({
-  progress, liveApproved, starting, fastLaunch, recommendedLevel, sensorError, onLaunch, onBack, onReset,
+  progress, difficulty, assistMode = false, onAssistModeChange, liveApproved, starting, fastLaunch, recommendedLevel, sensorError,
+  onDifficultyChange, onLaunch, onBack, onReset,
 }: LevelSelectScreenProps) {
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetNotice, setResetNotice] = useState(false);
-  const cleared = LEVEL_IDS.filter(id => progress.completed[id]).length;
+  const spec = DIFFICULTIES[difficulty];
+  const clearedOnDiff = countClearedLevels(progress, difficulty);
+  const anySaved = hasAnySavedGrades(progress);
   const guidance = sensorError ? describeSensorError(sensorError.code, sensorError.message) : null;
   return <main className="mission-shell" aria-labelledby="mission-title">
     <div className="mission-frame">
@@ -74,33 +85,62 @@ export function LevelSelectScreen({
         <div className="mission-brief">
           <p className="mission-kicker"><i /> 02 / CAMPAIGN BRIEFING</p>
           <h1 id="mission-title">Mission Select</h1>
-          <p>Three routes through the trench. Extract from each mission to open the next route.</p>
+          <p>All three routes are open. Choose your difficulty and drop straight into the trench.</p>
         </div>
         <span className="mission-hero-coordinate">SEABED SURVEY <span>■</span> TRENCH / 03</span>
       </section>
+      <section className="mission-difficulty" aria-label="Difficulty selector">
+        <div className="mission-difficulty-head">
+          <span>DIFFICULTY</span>
+          <span>{spec.hull} HULL · {spec.retries} {spec.retries === 1 ? 'RETRY' : 'RETRIES'} · {spec.signalsPerGate} {spec.signalsPerGate === 1 ? 'SIGNAL' : 'SIGNALS'}/GATE</span>
+        </div>
+        <div className="mission-difficulty-steps" role="radiogroup" aria-label="Difficulty mode">
+          {DIFFICULTY_IDS.map((id) => {
+            const selected = id === difficulty;
+            return <button
+              key={id}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              className="mission-difficulty-btn"
+              data-difficulty={id}
+              data-selected={selected}
+              disabled={starting}
+              onClick={() => onDifficultyChange(id)}
+            >
+              {DIFFICULTIES[id].label}
+            </button>;
+          })}
+        </div>
+        <p className="mission-difficulty-warning" data-difficulty={difficulty} role="status">{spec.warning}</p>
+        {onAssistModeChange && <label className="mission-assist-toggle">
+          <input type="checkbox" checked={assistMode} onChange={(e) => onAssistModeChange(e.currentTarget.checked)} />
+          <span>Assist Mode (keyboard F / Space substitutes for voice &amp; eyes — marks run <strong>ASSISTED · UNRANKED</strong>)</span>
+        </label>}
+      </section>
       <div className="mission-index">
-        <span>ROUTE DIRECTORY</span>
-        <span>{cleared} / 3 CLEARED</span>
+        <span>ROUTE DIRECTORY · {spec.label.toUpperCase()}</span>
+        <span>{clearedOnDiff} / 3 CLEARED</span>
       </div>
       {guidance && <p className="mission-error" role="alert"><strong>{guidance.title}</strong> — {guidance.detail} {guidance.action}</p>}
       <div className="mission-grid">
         {LEVEL_IDS.map(id => {
           const level = CAMPAIGN_LEVELS[id];
-          const unlocked = isLevelUnlocked(progress, id);
-          const best = progress.completed[id];
+          const best = getBestGrades(progress, id, difficulty);
           const brief = BRIEFS[id];
-          return <article key={id} className="mission-card" data-level={id} data-locked={!unlocked} aria-labelledby={`mission-level-${id}`}>
+          return <article key={id} className="mission-card" data-level={id} aria-labelledby={`mission-level-${id}`}>
             <MissionPlot level={level} />
             <div className="mission-card-body">
               <div className="mission-ident">
-                <span>LEVEL 0{id} <b>{level.difficulty}</b></span>
+                <span>LEVEL 0{id} <b>{spec.label}</b></span>
                 <span className="mission-card-status">
-                  {!unlocked ? <><LockKeyhole size={13} aria-hidden="true" /> Locked</> : best
-                    ? <><Check size={14} aria-hidden="true" /> Cleared</> : <><Crosshair size={13} aria-hidden="true" /> Available</>}
+                  {best
+                    ? <><Check size={14} aria-hidden="true" /> Cleared</>
+                    : <><Crosshair size={13} aria-hidden="true" /> Open</>}
                 </span>
               </div>
               <h2 id={`mission-level-${id}`}>{level.name}</h2>
-              {id === recommendedLevel && unlocked && <p className="mission-range-copy">SELECTED FROM DEBRIEF</p>}
+              {id === recommendedLevel && <p className="mission-range-copy">SELECTED FROM DEBRIEF</p>}
               <p className="mission-range-copy">{level.lengthM.toLocaleString('en-US')} m <span>·</span> {level.checkpointXs.length} checkpoints</p>
               <dl className="mission-intel">
                 <div><dt>Threats</dt><dd>{brief.threats.join(' · ')}</dd></div>
@@ -111,17 +151,16 @@ export function LevelSelectScreen({
                 <div><dt>Best Composure</dt><dd>{best?.composure ?? '—'}</dd></div>
               </dl>
               <div className="mission-card-actions">
-                {unlocked ? <>
-                  {liveApproved && <button type="button" className="mission-live" disabled={starting}
-                    aria-label={`${fastLaunch ? 'Fast Launch' : 'Launch Live Dive'}: ${level.name}`}
-                    onClick={() => onLaunch(id, 'live')}>
-                    <Video size={15} aria-hidden="true" />{starting ? 'Opening…' : fastLaunch ? 'Fast Launch' : 'Live Dive'}
-                  </button>}
-                  <button type="button" className="mission-fixture" disabled={starting} aria-label={`Launch Offline Fixture: ${level.name}`}
-                    onClick={() => onLaunch(id, 'fixture')}>
-                    <Radar size={15} aria-hidden="true" /> Offline Fixture <ChevronRight size={15} aria-hidden="true" />
-                  </button>
-                </> : <span><LockKeyhole size={13} aria-hidden="true" /> Extract from Level 0{id - 1} to unlock</span>}
+                {liveApproved && <button type="button" className="mission-live" disabled={starting}
+                  aria-label={`${fastLaunch ? 'Fast Launch' : 'Launch Live Dive'}: ${level.name} (${spec.label})`}
+                  onClick={() => onLaunch(id, 'live', difficulty)}>
+                  <Video size={15} aria-hidden="true" />{starting ? 'Opening…' : fastLaunch ? 'Fast Launch' : 'Live Dive'}
+                </button>}
+                <button type="button" className="mission-fixture" disabled={starting}
+                  aria-label={`Launch Offline Fixture: ${level.name} (${spec.label})`}
+                  onClick={() => onLaunch(id, 'fixture', difficulty)}>
+                  <Radar size={15} aria-hidden="true" /> Offline Fixture <ChevronRight size={15} aria-hidden="true" />
+                </button>
               </div>
             </div>
           </article>;
@@ -130,17 +169,17 @@ export function LevelSelectScreen({
       <footer className="mission-footer">
         <div>
           <strong>{liveApproved ? 'Camera activates only when you launch a live dive.' : 'Offline Fixture does not use the camera.'}</strong>
-          <p>Extracted dives, including offline fixtures, save progression and grades on this device.</p>
-          {resetNotice && <p role="status">Campaign progress reset. Only Level 1 is available.</p>}
+          <p>Best grades are saved per route and difficulty on this device. Offline Fixture and Assist runs are unranked.</p>
+          {resetNotice && <p role="status">Saved grades cleared. All three levels remain open.</p>}
         </div>
         {confirmReset ? <div className="mission-reset" role="group" aria-label="Confirm campaign progress reset">
           <button type="button" onClick={() => setConfirmReset(false)} disabled={starting}>Cancel</button>
           <button type="button" onClick={() => { onReset(); setConfirmReset(false); setResetNotice(true); }} disabled={starting}>
             Confirm reset <ArrowRight size={14} aria-hidden="true" />
           </button>
-        </div> : <button type="button" className="mission-reset-button" disabled={starting || cleared === 0}
+        </div> : <button type="button" className="mission-reset-button" disabled={starting || !anySaved}
           onClick={() => { setResetNotice(false); setConfirmReset(true); }}>
-          <RotateCcw size={15} aria-hidden="true" /> Reset Campaign Progress
+          <RotateCcw size={15} aria-hidden="true" /> Reset Saved Grades
         </button>}
       </footer>
     </div>

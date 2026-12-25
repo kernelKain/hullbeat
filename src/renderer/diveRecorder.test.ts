@@ -22,6 +22,17 @@ function view(elapsedMs: number, dive: Partial<ConsoleFrame['dive']> = {}, delta
 }
 
 describe('diveRecorder', () => {
+  it('counts only completed signal sequences, including fallback steps but not rams or repeated frames', () => {
+    const recorder = new DiveRecorder();
+    const [first, second, third] = createDive(0, 1).listeningGates;
+    const listeningGates = [
+      { ...first!, unlocked: true, bioLock: { ...first!.bioLock, steps: ['VOICE', 'EYES'] as const, index: 2, open: true } },
+      { ...second!, unlocked: true, alarmTriggered: true },
+      { ...third!, bioLock: { ...third!.bioLock, index: 1 } },
+    ];
+    for (const t of [1000, 2000]) recorder.record(view(t, { listeningGates }));
+    expect(recorder.finalize('ABORTED').gateSignals).toEqual({ EYES: 1, VOICE: 1, BREATH: 0, PULSE: 0 });
+  });
   it('records altitude and emits one pin per new checkpoint or silent iris', () => {
     const recorder = new DiveRecorder();
     const start = createDive(0, 1);

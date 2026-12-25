@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { completeCampaignLevel, isLevelUnlocked, type LevelId } from '../engine/campaign';
+import { completeCampaignLevel, type LevelId } from '../engine/campaign';
+import { DEFAULT_DIFFICULTY, type DifficultyId } from '../engine/difficulty';
+import { loadAssistMode, saveAssistMode } from './assistMode';
+import { MenuAudio } from './menuAudio';
 import type { ConsentConfig, DiveSessionLog, IpcResult, PreloadAPI, SensorErrorEvent } from '../shared/contracts';
+import { FRAME_PORT_CHANNEL } from '../shared/contracts';
 import { startCameraPump, type CameraPumpHandle } from './cameraCapture';
 import type { CameraLightStats, CameraPreset } from './cameraOptimizer';
 import { ConsentScreen } from './ConsentScreen';
@@ -41,6 +45,7 @@ interface LiveSession {
 const STORE_ERROR: ConsentError = { code: 'STORAGE_ERROR', message: '' };
 const START_ERROR: ConsentError = { code: 'SDK_INIT_FAILED', message: '' };
 const RUNTIME_ERROR: ConsentError = { code: 'SDK_RUNTIME_ERROR', message: '' };
+const LOW_FPS_ERROR: ConsentError = { code: 'SDK_RUNTIME_ERROR', message: 'Camera frame rate below 25 FPS.' };
 const RELOCK_FALLBACK_NOTICE = 'Could not confirm framing. Center your face and continue with full equalization.';
 
 function releaseSession(session: LiveSession) {
@@ -56,6 +61,39 @@ export function HullbeatApp() {
   const [screen, setScreen] = useState<Screen>('CONSENT_REQUIRED');
   const [progress, setProgress] = useState(() => loadCampaignProgress(getCampaignStorage()));
   const [levelId, setLevelId] = useState<LevelId>(1);
+  const [difficulty, setDifficulty] = useState<DifficultyId>(DEFAULT_DIFFICULTY);
+  const [assistMode, setAssistMode] = useState<boolean>(() => loadAssistMode());
+  const menuAudioRef = useRef<MenuAudio | null>(null);
+  useEffect(() => {
+    const ma = new MenuAudio();
+    menuAudioRef.current = ma;
+    const onGesture = () => ma.unlockFromGesture();
+    window.addEventListener('pointerdown', onGesture, { passive: true });
+    window.addEventListener('keydown', onGesture, { passive: true });
+    const onUnload = () => {
+      if (activeSession.current) {
+        void releaseSession(activeSession.current);
+        activeSession.current = null;
+      } else {
+        void window.hullbeat?.stopSession();
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    return () => {
+      window.removeEventListener('pointerdown', onGesture);
+      window.removeEventListener('keydown', onGesture);
+      window.removeEventListener('beforeunload', onUnload);
+      window.removeEventListener('pagehide', onUnload);
+      ma.dispose();
+      menuAudioRef.current = null;
+    };
+  }, []);
+  useEffect(() => {
+    menuAudioRef.current?.setTheme(screen === 'DEBRIEF' ? 'debrief' : 'menu');
+    menuAudioRef.current?.setEnabled(screen !== 'ACTIVE_DIVE' && screen !== 'OFFLINE_FIXTURE');
+  }, [screen]);
+  function toggleAssistMode(next: boolean) { setAssistMode(next); saveAssistMode(next); }
   const [recommendedLevel, setRecommendedLevel] = useState<LevelId | null>(null);
   const [approvedConsent, setApprovedConsent] = useState<ConsentConfig | null>(null);
   const [missionBaseline, setMissionBaseline] = useState<FastRediveBaseline | null>(null);
@@ -127,40 +165,13 @@ export function HullbeatApp() {
       setEqualizationNotice(null);
     });
     try {
-      const result = await bridge.startSession(config);
-      if (!mounted.current) {
-        if (result.ok) void bridge.stopSession().catch(() => {});
-        return;
-      }
-      if (!result.ok) {
-        setSensorError({ code: result.code, message: result.message });
-        if (baseline) setMissionBaseline(null);
-        return;
-      }
-
       const session: LiveSession = {
         bridge, tracker: new EqualizationTracker(baseline?.restingBpm), captureAbort: new AbortController(),
         stage: 'OPENING_CAMERA', lowLight: false, backlit: false, canLaunch: false, optics: new DiveOpticalMonitor(),
       };
       activeSession.current = session;
-      session.offError = bridge.onSensorError((error) => {
-        if (activeSession.current !== session) return;
-        if (!error.recoverable) void stopLive(error);
-        else if (session.stage !== 'ACTIVE_DIVE') setEqualizationNotice(error.message || 'Waiting for a stronger live signal.');
-      });
-      session.offFrame = bridge.onBiometricFrame((frame) => {
-        if (activeSession.current !== session || session.stage === 'OPENING_CAMERA') return;
-        if (session.stage === 'ACTIVE_DIVE') {
-          session.optics.observe(frame, session.lowLight || session.backlit);
-          return;
-        }
-        const next = session.tracker.update(frame, session.lowLight);
-        if (session.stage === 'RELOCKING') return;
-        session.canLaunch = next.canLaunchEarly;
-        setEqualizationNotice((notice) => notice === RELOCK_FALLBACK_NOTICE && !next.framingOk ? notice : null);
-        setSnapshot(next);
-        if (next.readyToDive) enterDive();
-      });
+      let sdkRunning = false;
+      let lastSensorError: ConsentError | null = null;
 
       try {
         const videoEl = captureVideoRef.current;
@@ -168,9 +179,9 @@ export function HullbeatApp() {
         const pump = await startCameraPump({
           videoEl, width: 640, height: 480, targetFps: 30, preset: cameraPreset, signal: session.captureAbort.signal,
           onFrameBuffer: async (buffer, width, height, tsUs) => {
-            if (activeSession.current !== session) return;
+            if (activeSession.current !== session || !sdkRunning) return;
             const pushed = await bridge.pushFrame(buffer, width, height, tsUs);
-            if (!pushed.ok && activeSession.current === session) void stopLive(pushed);
+            if (!pushed.ok && activeSession.current === session) void stopLive(lastSensorError ?? pushed);
           },
           onLowLightChange: (dim) => {
             if (activeSession.current !== session) return;
@@ -182,13 +193,61 @@ export function HullbeatApp() {
             session.backlit = stats.backlit;
             setLightStats(stats);
           },
-          onError: () => { if (activeSession.current === session) void stopLive(RUNTIME_ERROR); },
+          connectFramePort: (port) => window.postMessage(FRAME_PORT_CHANNEL, '*', [port]),
+          onFrameRejected: (code, message) => {
+            console.error("[HULLBEAT FRAME REJECTED]", code, message);
+            if (activeSession.current === session && sdkRunning) void stopLive(lastSensorError ?? { code: (code || 'SDK_RUNTIME_ERROR') as ConsentError['code'], message });
+          },
+          holdFrameRate: async (label) => await bridge.holdCameraFrameRate?.(label) ?? false,
+          onError: (message) => {
+            console.error("[HULLBEAT CAMERA ERROR]", message);
+            if (activeSession.current === session) void stopLive(lastSensorError ?? { code: 'SDK_RUNTIME_ERROR', message });
+          },
         });
-        if (activeSession.current !== session) {
+        if (!mounted.current || activeSession.current !== session) {
           pump.stop();
           return;
         }
         session.pump = pump;
+
+        session.offError = bridge.onSensorError((error) => {
+          if (activeSession.current !== session) return;
+          lastSensorError = error;
+          if (!error.recoverable) void stopLive(error);
+          else if (session.stage !== 'ACTIVE_DIVE') setEqualizationNotice(error.message || 'Waiting for a stronger live signal.');
+        });
+        session.offFrame = bridge.onBiometricFrame((frame) => {
+          if (activeSession.current !== session || session.stage === 'OPENING_CAMERA') return;
+          if (session.stage === 'ACTIVE_DIVE') {
+            session.optics.observe(frame, session.lowLight || session.backlit);
+            return;
+          }
+          const next = session.tracker.update(frame, session.lowLight);
+          if (session.stage === 'RELOCKING') return;
+          session.canLaunch = next.canLaunchEarly;
+          setEqualizationNotice((notice) => notice === RELOCK_FALLBACK_NOTICE && !next.framingOk ? notice : null);
+          setSnapshot(next);
+          if (next.readyToDive) enterDive();
+        });
+
+        const fastEnough = await pump.ready;
+        if (activeSession.current !== session) return;
+        if (!fastEnough) {
+          await stopLive(LOW_FPS_ERROR);
+          return;
+        }
+
+        const result = await bridge.startSession(config);
+        if (!mounted.current || activeSession.current !== session) {
+          pump.stop();
+          if (result.ok) void bridge.stopSession().catch(() => {});
+          return;
+        }
+        if (!result.ok) {
+          await stopLive({ code: result.code, message: result.message });
+          return;
+        }
+        sdkRunning = true;
         setLiveStream(pump.stream);
         if (baseline) {
           session.stage = 'RELOCKING';
@@ -208,7 +267,7 @@ export function HullbeatApp() {
             session.relockTimer = undefined;
             setRelockBaseline(null);
             if (decision === 'LAUNCH') {
-              launchDive(session, next);
+              launchDive(session, { ...next, earThresholds: baseline.earThresholds ?? next.earThresholds });
             } else {
               cachedBaselineRef.current = null;
               session.tracker = new EqualizationTracker();
@@ -241,7 +300,7 @@ export function HullbeatApp() {
     const active = activeSession.current;
     if (active?.stage !== 'EQUALIZING' || !active.canLaunch) return;
     const next = active.tracker.handOff();
-    cachedBaselineRef.current = createFastRediveBaseline(next.sample?.restingBpm ?? null, next.frame);
+    cachedBaselineRef.current = createFastRediveBaseline(next.sample?.restingBpm ?? null, next.frame, next.earThresholds);
     launchDive(active, next);
   }
 
@@ -310,8 +369,8 @@ export function HullbeatApp() {
       const released = !synthetic && terminalRelease.current ? await terminalRelease.current : null;
       const error = released?.error ?? null;
       if (!mounted.current) return;
-      if (log.levelId === levelId) {
-        const next = completeCampaignLevel(progress, levelId, log);
+      if (log.levelId === levelId && !synthetic) {
+        const next = completeCampaignLevel(progress, levelId, log, log.difficulty ?? difficulty);
         if (next !== progress) {
           saveCampaignProgress(getCampaignStorage(), next);
           setProgress(next);
@@ -365,9 +424,10 @@ export function HullbeatApp() {
     setScreen('LEVEL_SELECT');
   }
 
-  function launchMission(id: LevelId, mode: MissionMode) {
-    if (screen !== 'LEVEL_SELECT' || opening.current || !canLaunchMission(progress, id, mode, approvedConsent)) return;
+  function launchMission(id: LevelId, mode: MissionMode, nextDifficulty: DifficultyId = difficulty) {
+    if (screen !== 'LEVEL_SELECT' || opening.current || !canLaunchMission(mode, approvedConsent)) return;
     setLevelId(id);
+    setDifficulty(nextDifficulty);
     setRecommendedLevel(null);
     if (mode === 'live' && approvedConsent) {
       void beginLive(approvedConsent, missionBaseline ?? undefined);
@@ -378,8 +438,9 @@ export function HullbeatApp() {
     }
   }
 
-  function launchFromDebrief(id: LevelId) {
-    if (!debrief || screen !== 'DEBRIEF' || opening.current || !isLevelUnlocked(progress, id)) return;
+  function launchFromDebrief(id: LevelId, nextDifficulty: DifficultyId = difficulty) {
+    if (!debrief || screen !== 'DEBRIEF' || opening.current) return;
+    setDifficulty(nextDifficulty);
     if (debrief.synthetic) {
       setLevelId(id);
       setDebrief(null);
@@ -434,21 +495,21 @@ export function HullbeatApp() {
   const capturing = starting || screen === 'EQUALIZING' || screen === 'RELOCKING' || screen === 'ACTIVE_DIVE';
   return <>
     {capturing && <video ref={captureVideoRef} className="hb-hidden-capture" muted playsInline aria-hidden="true" />}
-    {screen === 'LEVEL_SELECT' && <LevelSelectScreen progress={progress} liveApproved={approvedConsent !== null}
+    {screen === 'LEVEL_SELECT' && <LevelSelectScreen progress={progress} difficulty={difficulty} liveApproved={approvedConsent !== null}
       fastLaunch={missionBaseline !== null} starting={starting} sensorError={sensorError} recommendedLevel={recommendedLevel}
-      onLaunch={launchMission} onBack={returnToConsent}
+      onDifficultyChange={setDifficulty} assistMode={assistMode} onAssistModeChange={toggleAssistMode} onLaunch={launchMission} onBack={returnToConsent}
       onReset={() => setProgress(resetCampaignProgress(getCampaignStorage()))} />}
     {screen === 'EQUALIZING' && <EqualizationScreen snapshot={snapshot} liveStream={liveStream} lowLight={lowLight}
       cameraPreset={cameraPreset} lightStats={lightStats} onCameraPresetChange={changeCameraPreset}
       notice={equalizationNotice} onEnter={enterDive} onAbort={() => { void stopLive(); }} />}
     {screen === 'RELOCKING' && relockBaseline && <FastRediveScreen baseline={relockBaseline}
       notice={equalizationNotice} onCancel={() => { void stopLive(); }} />}
-    {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} levelId={levelId} liveStream={liveStream}
+    {screen === 'ACTIVE_DIVE' && handoff && <SonarConsole mode="live" initialSector={1} levelId={levelId} difficulty={difficulty} liveStream={liveStream}
       cameraPreset={cameraPreset} lightStats={lightStats} onCameraPresetChange={changeCameraPreset}
-      initialSensor={handoff.sensor} initialSample={handoff.sample} onAbort={() => { void stopLive(); }}
+      initialSensor={handoff.sensor} initialSample={handoff.sample} earThresholds={handoff.earThresholds} assistMode={assistMode} onAssistModeChange={toggleAssistMode} onAbort={() => { void stopLive(); }}
       onTerminal={releaseCompletedDive} onComplete={(log) => { void completeDive(log, false); }} />}
     {screen === 'OFFLINE_FIXTURE' &&
-      <SonarConsole mode="fixture" initialSector={1} levelId={levelId} onAbort={() => selectMission(null)}
+      <SonarConsole mode="fixture" initialSector={1} levelId={levelId} difficulty={difficulty} onAbort={() => selectMission(null)}
         onComplete={(log) => { void completeDive(log, true); }} />}
     {screen === 'DEBRIEF' && debrief && <DebriefScreen log={debrief.log} synthetic={debrief.synthetic} logCount={logCount}
       storageStatus={storageStatus} deleting={deleting} onExport={bridge ? exportDive : undefined}
@@ -456,8 +517,8 @@ export function HullbeatApp() {
       coaching={debrief.coaching} restarting={starting} fastLaunch={debrief.fastBaseline !== null}
       onLaunchLevel={launchFromDebrief} onMissionSelect={() => {
         setRecommendedLevel(null);
-        if (debrief.fastBaseline) selectMission(createApprovedConsent(), debrief.fastBaseline);
-        else selectMission(null);
+        if (debrief.fastBaseline) selectMission(approvedConsent ?? createApprovedConsent(), debrief.fastBaseline);
+        else selectMission(!debrief.synthetic ? (approvedConsent ?? createApprovedConsent()) : approvedConsent);
       }}
       onReturnToConsent={returnToConsent} />}
     {screen === 'CONSENT_REQUIRED' && <ConsentScreen starting={starting} deleting={deleting} hasNativeStore={!!bridge}

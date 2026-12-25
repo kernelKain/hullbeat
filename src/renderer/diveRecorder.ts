@@ -51,6 +51,8 @@ export class DiveRecorder {
   private elapsedMs = 0;
   private sectorReached: DiveSessionLog['sectorReached'] = 1;
   private levelId: DiveSessionLog['levelId'];
+  private difficulty: DiveSessionLog['difficulty'];
+  private assisted = false;
   private restingBpm: number | null = null;
   private peakDeltaBpm = 0;
   private sampleInterval = -1;
@@ -59,17 +61,23 @@ export class DiveRecorder {
   private previousMode: SensorMode = 'IDLE';
   private previousCheckpoint: string | null = null;
   private readonly silentGateIds = new Set<string>();
+  private readonly solvedGates = new Set<string>();
+  private readonly gateSignals = { EYES: 0, VOICE: 0, BREATH: 0, PULSE: 0 };
   private lastCloseCall = -Infinity;
   private closeCalls = 0;
   private breached = false;
   private achievements = { calmSeconds: 0, silentGates: 0, voiceCaches: 0, deepEchoPings: 0, deadSilentUses: 0 };
 
-  constructor(private readonly startedAtIso = new Date().toISOString()) {}
+  constructor(private readonly startedAtIso = new Date().toISOString(), assisted = false) {
+    this.assisted = assisted;
+  }
 
   record({ dive, frame, deltaBpm }: RecorderFrame): void {
     const { elapsedMs, sector, predator, player, ringR, pingUntilMs, echo, outcome, status } = dive;
     if (!finite(elapsedMs) || elapsedMs < this.elapsedMs) return;
     this.levelId = dive.levelId;
+    this.difficulty = dive.difficulty;
+    if (dive.assisted) this.assisted = true;
     this.elapsedMs = elapsedMs;
     if (sector > this.sectorReached) this.sectorReached = sector;
     const { pulseBpm, sensorMode } = frame;
@@ -104,6 +112,10 @@ export class DiveRecorder {
       this.previousCheckpoint = dive.checkpoint.id;
     }
     for (const gate of dive.listeningGates) {
+      if (gate.unlocked && gate.bioLock.open && !this.solvedGates.has(gate.id)) {
+        this.solvedGates.add(gate.id);
+        for (const signal of gate.bioLock.steps) this.gateSignals[signal]++;
+      }
       if (!gate.unlocked || gate.alarmTriggered || this.silentGateIds.has(gate.id)) continue;
       this.event('SILENT_GATE', t, { x: gate.x, y: gate.apertureY });
       this.silentGateIds.add(gate.id);
@@ -135,7 +147,10 @@ export class DiveRecorder {
     });
     return {
       schemaVersion: '1.0',
+      gateSignals: { ...this.gateSignals },
       ...(this.levelId ? { levelId: this.levelId } : {}),
+      ...(this.difficulty ? { difficulty: this.difficulty } : {}),
+      ...(this.assisted ? { assisted: true } : {}),
       startedAtIso: this.startedAtIso,
       durationSec,
       restingBpm: this.restingBpm === null ? null : rounded(this.restingBpm),

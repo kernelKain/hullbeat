@@ -1,4 +1,5 @@
 import type { LevelId } from '../engine/campaign';
+import { DEFAULT_DIFFICULTY, type DifficultyId } from '../engine/difficulty';
 import { roadFeatureY, sectorStart } from '../engine/canyonNetwork';
 import { SensorNormalizer, type NormalizedSample } from '../engine/sensorNormalizer';
 import { ShutterDetector } from '../engine/shutterDetector';
@@ -9,6 +10,8 @@ import type { DiveSession } from './liveDive';
 export type Profile = 'steady' | 'stress' | 'degraded' | 'stale';
 
 export interface ConsoleFrame {
+  eyeState?: 'OPEN' | 'CLOSED' | 'LOST';
+  lastEyeHoldMs?: number;
   dive: DiveState;
   frame: BiometricFrame;
   deltaBpm: number | null;
@@ -60,10 +63,27 @@ function signal(monoMs: number, seq: number, profile: Profile, isTalking: boolea
 
 export class FixtureDive implements DiveSession {
   profile: Profile = 'steady';
-  paused = false;
+  private held = false;
+
+  get paused() { return this.held; }
+
+  set paused(value: boolean) {
+    this.held = value;
+    if (value) {
+      this.dontLookKeyHeld = false;
+      this.assistEyesUntil = this.whisperUntil = 0;
+      this.pingRequested = this.torpedoRequested = this.flareRequested = false;
+    }
+  }
+
+  setEyesHeld(held: boolean) {
+    this.dontLookKeyHeld = held && !this.paused;
+  }
   private now = START_MS;
   private running = false;
   private whisperUntil = 0;
+  private assistEyesUntil = 0;
+  private dontLookKeyHeld = false;
   private pingRequested = false;
   private torpedoRequested = false;
   private flareRequested = false;
@@ -72,7 +92,7 @@ export class FixtureDive implements DiveSession {
   private normalized: NormalizedSample;
   private view: ConsoleFrame;
 
-  constructor(sector: 1 | 2 = 2, levelId?: LevelId) {
+  constructor(sector: 1 | 2 = 2, levelId?: LevelId, difficulty: DifficultyId = DEFAULT_DIFFICULTY) {
     this.sensor.update(signal(0, 0, 'steady', false));
     this.sensor.update(signal(12_000, 1, 'steady', false));
     const frame = signal(START_MS, 2, 'steady', false);
@@ -81,7 +101,7 @@ export class FixtureDive implements DiveSession {
     this.normalized = normalized;
     frame.sensorMode = normalized.sensorMode;
     this.shutter.update(frame);
-    const dive = createDive(START_MS, levelId);
+    const dive = createDive(START_MS, levelId, difficulty);
     const previewX = sectorStart(2, levelId) + 230;
     const previewY = levelId ? roadFeatureY(previewX, 62, 8, levelId) : 90;
     const seed = sector === 2
@@ -101,6 +121,7 @@ export class FixtureDive implements DiveSession {
   ping() {
     if (!this.paused) {
       this.pingRequested = true;
+      this.assistEyesUntil = this.now + 750;
       this.running = true;
     }
   }
@@ -156,9 +177,15 @@ export class FixtureDive implements DiveSession {
       fireTorpedo,
       deployFlare,
       breathBpm: frame.breathBpm,
+      breathFresh: this.profile !== 'stale' && frame.breathStable,
       breathTrace: frame.breathTrace,
       opticalHint: frame.opticalHint,
       pingFired,
+      eyeShutterFired: pingFired,
+      assistEyes: this.dontLookKeyHeld || nowMs <= this.assistEyesUntil,
+      assistVoice: nowMs < this.whisperUntil,
+      assisted: true,
+      dontLookKeyHeld: this.dontLookKeyHeld,
     });
     this.view = {
       dive,

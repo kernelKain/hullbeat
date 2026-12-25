@@ -13,8 +13,8 @@ const STEPS = [
   ['STEER & THROTTLE', 'W / S throttle · A / D steer · ↑ / ↓ change depth. Hold SHIFT to boost.'],
   ['ACTIVE SONAR', 'Press SPACE to fire a 3D sonar shockwave & reveal hidden mines & predator.',
     'Close eyes 0.5s or press SPACE to fire a 3D sonar shockwave & reveal mines.'],
-  ['DECOY WHISPER', 'Press F (or whisper live) to drop an amber Decoy Echo & lure the Leviathan.',
-    'Whisper aloud to drop an amber Decoy Echo & lure the Leviathan away.'],
+  ['DECOY WHISPER', 'Press F to simulate visual speech and drop a Decoy Echo.',
+    'Mouth a word on camera to drop a Decoy Echo. No microphone needed.'],
   ['SILENT RUNNING', 'Pass Checkpoint Buoys, restock at Supply & O₂ Beacons, and pilot through the Bio-Lock Iris to extraction.'],
 ] as const;
 
@@ -41,5 +41,23 @@ export class MissionGuideTracker {
       instruction: (liveMode && liveInstruction) || fixtureInstruction,
       badge: `0${stepIndex + 1}/04`,
     };
+  }
+}
+
+const TUTORIAL_SEEN_KEY = 'hullbeat.tutorialSeen';
+
+export function isTutorialSeen(): boolean {
+  try {
+    return window.localStorage.getItem(TUTORIAL_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function markTutorialSeen(): void {
+  try {
+    window.localStorage.setItem(TUTORIAL_SEEN_KEY, '1');
+  } catch {
+    // ignore storage errors
   }
 }

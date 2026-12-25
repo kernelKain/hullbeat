@@ -458,4 +458,15 @@ describe('HydrophoneAudio Phase E — Foley, Combat SFX, Scare Stingers & Music'
     fireAll();
     expect(frequencies()).toEqual([]);
   });
+
+  it('cuts music for 700 ms as a silence scare right when Leviathan crosses into lunge range', () => {
+    const { audio, update, gains } = setup('running', false);
+    audio.setMuted(false);
+    update(100, { predatorState: 'HUNT', predatorDist: 130 });
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(1);
+    update(200, { predatorState: 'HUNT', predatorDist: 75 });
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(0);
+    update(950, { predatorState: 'HUNT', predatorDist: 75 });
+    expect(gains[2]?.gain.setTargetAtTime.mock.calls.at(-1)?.[0]).toBe(1);
+  });
 });

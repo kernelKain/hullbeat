@@ -38,6 +38,13 @@ function surface() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('stripChart', () => {
+  it('labels assisted exports and uses the actual mission gate total', () => {
+    const { ctx, labels } = surface();
+    drawStripChart(ctx, { ...base, levelId: 3, assisted: true,
+      composure: { grade: 'A', calmSeconds: 90, silentGates: 4, voiceCaches: 1, deepEchoPings: 1, deadSilentUses: 0 } });
+    expect(labels.join(' ')).toContain('GATES 4/5');
+    expect(labels.join(' ')).toContain('UNRANKED');
+  });
   it('renders a full run with actual canyon geometry, event legends, summary, and telemetry labels', () => {
     const { ctx, labels, lines } = surface();
     drawStripChart(ctx, base);

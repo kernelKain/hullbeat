@@ -1,4 +1,6 @@
+import type { LevelId } from '../engine/campaign';
 import type { DiveOutcome, PredatorState } from '../shared/contracts';
+import { createMasterMix, loadAudioSettings, saveAudioSettings, SILENCE_SCARE_MS, type MasterMixChain } from './audioMix';
 import { AbyssalMusic } from './abyssalMusic';
 import { AudioAssetBank, type RadioCue, type VoiceId } from './audioAssets';
 import type { AudioContextLike } from './starterAudio';
@@ -10,6 +12,9 @@ export interface HydrophoneUpdate {
   sector: 1 | 2 | 3;
   predatorState: PredatorState;
   predatorDist: number;
+  levelId?: LevelId;
+  playerPos?: { x: number; y: number; z?: number };
+  predatorPos?: { x: number; y: number; z?: number };
   active: boolean;
 }
 
@@ -52,6 +57,7 @@ interface AudioGraph {
   music: AbyssalMusic | null;
   radio: GainNodeLike | null;
   assets: AudioAssetBank;
+  mix: MasterMixChain | null;
 }
 
 const RAMP = 0.018;
@@ -103,17 +109,24 @@ function createGraph(context: AudioContextLike, active: boolean, withMusic: bool
   oscillator.frequency.setValueAtTime(54, at);
   oscillator.connect(filter);
   oscillator.start(at);
-  const native = 'decodeAudioData' in context && 'createBufferSource' in context ? context as AudioContext : undefined;
+  const native = 'decodeAudioData' in context && 'createBufferSource' in context
+    && 'createDynamicsCompressor' in context && 'createPanner' in context && 'createConvolver' in context
+    ? context as AudioContext : undefined;
+  const mix = native ? createMasterMix(native, loadAudioSettings()) : null;
+  if (mix) {
+    master.disconnect();
+    master.connect(mix.sfxBus);
+  }
   const radio = native ? context.createGain() : null;
-  radio?.connect(context.destination);
+  radio?.connect(mix ? mix.voiceBus : context.destination);
   const assets = new AudioAssetBank({
-    context: native, sfxDestination: master, voiceDestination: radio ?? undefined,
+    context: native, sfxDestination: mix ? mix.sfxBus : master, voiceDestination: radio ?? undefined,
   });
   assets.setSfxEnabled(withSfx);
   assets.setVoiceEnabled(withVoice);
   void assets.preload();
-  const music = withMusic ? new AbyssalMusic(context, master, native ? assets : undefined) : null;
-  return { context, master, bed, filter, oscillator, music, radio, assets };
+  const music = withMusic ? new AbyssalMusic(context, mix ? mix.musicBus : master, native ? assets : undefined) : null;
+  return { context, master, bed, filter, oscillator, music, radio, assets, mix };
 }
 
 export class HydrophoneAudio {
@@ -130,6 +143,10 @@ export class HydrophoneAudio {
   private lastBeat = -Infinity;
   private lastClick = -Infinity;
   private lastGroan = -Infinity;
+  private lastBubble = -Infinity;
+  private lastSilenceScare = -Infinity;
+  private silenceScareUntil = -Infinity;
+  private lastPredatorDist = Infinity;
 
   constructor(private readonly factory: () => AudioContextLike = () => new AudioContext()) {}
 
@@ -140,6 +157,7 @@ export class HydrophoneAudio {
   setMusicMuted(muted: boolean): void {
     if (this.disposed) return;
     this.musicMuted = muted;
+    const s = loadAudioSettings(); saveAudioSettings({ ...s, musicVolume: muted ? 0 : Math.max(0.5, s.musicVolume) });
     if (!this.graph) return;
     if (!muted && !this.graph.music) {
       this.graph.music = new AbyssalMusic(this.graph.context, this.graph.master, this.graph.radio ? this.graph.assets : undefined);
@@ -219,7 +237,7 @@ export class HydrophoneAudio {
     this.syncGain(muted && !wasMuted);
   }
 
-  update({ nowMs, pulseBpm, deltaBpm, sector, predatorState, predatorDist, active }: HydrophoneUpdate): number {
+  update({ nowMs, pulseBpm, deltaBpm, sector, predatorState, predatorDist, levelId, playerPos, predatorPos, active }: HydrophoneUpdate): number {
     if (this.disposed) return 0;
     this.active = active;
     this.syncGain();
@@ -240,7 +258,29 @@ export class HydrophoneAudio {
     }
     const at = graph.context.currentTime;
 
-    graph.music?.update({ nowMs, sector, predatorState, predatorDist, deltaBpm, active: true });
+    if (graph.mix && playerPos && predatorPos) {
+      graph.mix.setPredatorPosition(
+        predatorPos.x - playerPos.x,
+        (predatorPos.z ?? 0) - (playerPos.z ?? 0),
+        predatorPos.y - playerPos.y,
+      );
+    }
+    // 700 ms silence-as-a-scare right before a close-range Leviathan lunge
+    const crossingLunge = predatorState === 'HUNT' && predatorDist < 85 && Number.isFinite(this.lastPredatorDist) && this.lastPredatorDist >= 85;
+    this.lastPredatorDist = predatorDist;
+    if (crossingLunge && nowMs - this.lastSilenceScare >= 12_000) {
+      this.lastSilenceScare = nowMs;
+      this.silenceScareUntil = nowMs + SILENCE_SCARE_MS;
+      graph.music?.duckForScare(SILENCE_SCARE_MS);
+      if (graph.mix) graph.mix.waterGain.gain.setTargetAtTime(0.0001, at, 0.015);
+    } else if (graph.mix && nowMs >= this.silenceScareUntil) {
+      graph.mix.waterGain.gain.setTargetAtTime(this.sfxMuted ? 0.0001 : 0.08, at, 0.08);
+    }
+    if (graph.mix && !this.sfxMuted && nowMs >= this.silenceScareUntil && nowMs - this.lastBubble >= 3400) {
+      this.lastBubble = nowMs;
+      this.play(graph, at, { from: 520, to: 1180, seconds: 0.075, peak: 0.025, attack: 0.008, filter: { type: 'bandpass', hz: 900, q: 4 } });
+    }
+    graph.music?.update({ nowMs, sector, predatorState, predatorDist, deltaBpm, pulseBpm, levelId, active: true });
 
     if (beat) {
       const intensity = stressed ? 1.25 + Math.min(0.65, ((deltaBpm ?? 8) - 8) * 0.08) : 1;
@@ -256,9 +296,9 @@ export class HydrophoneAudio {
         const hz = 2350 - distance * 430;
         const peak = predatorState === 'RETREAT' ? click.peak * (1 - distance * 0.75) : click.peak;
         this.play(graph, at, {
-          from: hz, to: Math.max(1850, hz - 180), seconds: 0.022, peak, attack: 0.002,
+          from: hz, to: Math.max(1850, hz - 180), seconds: 0.022, peak: graph.mix ? peak * 2.4 : peak, attack: 0.002,
           filter: { type: 'bandpass', hz, q: 2.2 },
-        });
+        }, 'sfx', (graph.mix?.predatorPanner as unknown as GainNodeLike) ?? graph.master);
         this.lastClick = nowMs;
       }
     }
@@ -422,12 +462,25 @@ export class HydrophoneAudio {
     if (this.audible && graph && !graph.assets.playSfx('crystal_unlock')) this.playSalvagePickup();
   }
 
+  playLockCue(kind: 'charge' | 'open' | 'fail'): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph || this.sfxMuted) return;
+    graph.assets.playSfx(`lock_${kind}`, kind === 'open' ? 0.42 : 0.34);
+  }
+
+  playLeviathanBreath(): void {
+    const graph = this.runningGraph();
+    if (!this.audible || !graph || this.sfxMuted) return;
+    graph.assets.playSfx('leviathan_breath', 0.48);
+  }
+
   playScareStinger(type: ScareStingerType): void {
     const graph = this.runningGraph();
     if (!this.audible || !graph || this.sfxMuted) return;
     const at = graph.context.currentTime;
     graph.music?.duckForScare(SCARE_DUCK_MS[type]);
     if (type === 'ambush' && graph.assets.playSfx('leviathan_roar', 0.45)) return;
+    if (type === 'silhouette' && graph.assets.playSfx('hull_groan', 0.42)) return;
     if (type === 'ambush') {
       this.play(graph, at, {
         from: 1180, to: 1720, seconds: 0.42, peak: 0.068, attack: 0.012, wave: 'sawtooth',
@@ -492,6 +545,7 @@ export class HydrophoneAudio {
     this.graph = null;
     if (!graph) return;
     graph.music?.dispose();
+    graph.mix?.dispose();
     graph.assets.dispose();
     stop(graph.oscillator);
     for (const node of [graph.oscillator, graph.filter, graph.bed, graph.master]) node.disconnect();

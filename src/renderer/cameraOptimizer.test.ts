@@ -26,6 +26,14 @@ function centerLitRgba(center: number, edge: number): Uint8ClampedArray {
 }
 
 describe('CameraOptimizer', () => {
+  it('keeps capture size and cadence constraints when enabling autofocus', async () => {
+    const applyConstraints = vi.fn();
+    const capture = { width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { min: 25, ideal: 30 } };
+    await tuneCameraTrack({
+      getConstraints: () => capture, getCapabilities: () => ({ focusMode: ['continuous'] }), applyConstraints,
+    } as unknown as MediaStreamTrack);
+    expect(applyConstraints).toHaveBeenCalledWith({ ...capture, advanced: [{ focusMode: 'continuous' }] });
+  });
   it('computes center ROI luma and lifts dark frames via slow rPPG-safe EMA without per-frame jitter', () => {
     const opt = new CameraOptimizer('auto');
     const dark = solidRgba(64, 48, 35, 35, 35);

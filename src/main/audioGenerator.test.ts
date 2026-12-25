@@ -10,9 +10,10 @@ describe('audio generator dry run', () => {
     ], { cwd: path.resolve('.'), encoding: 'utf8', env: { PATH: process.env.PATH } });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-    expect(result.stdout).toMatch(/18 voice lines.*\d+ characters/);
-    expect(result.stdout).toMatch(/10 sound effects.*3 music stems/);
-    expect(result.stdout).toMatch(/\d+ estimated credits/);
+    expect(result.stdout).toMatch(/25 voice lines.*\d+ characters/);
+    expect(result.stdout).toMatch(/15 sound effects/);
+    expect(result.stdout).toMatch(/9 music tracks.*900\/min via POST \/v1\/music, force_instrumental: true/);
+    expect(result.stdout).toMatch(/Estimated total: \d+ \/ 30,000 Starter credits/);
     expect(result.stdout).toContain('$0 spent');
   });
 });
